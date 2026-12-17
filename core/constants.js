@@ -49,12 +49,15 @@ const scaleFactor = 1.1;
         const JOINT_LENGTH = 4;
         let useDetailedEndpoints = true; // 詳細端点表示の切替（初期値: true = 詳細）
 
-        // 3D投影設定    
-        const LAYER_HEIGHT = Math.round(RAIL_LENGTH * 66 / 216);
-        const ISO_ANGLE = Math.PI / 6;
-        const ISO_X = LAYER_HEIGHT * Math.cos(ISO_ANGLE);
-        const ISO_Y = LAYER_HEIGHT * Math.sin(ISO_ANGLE);
-        let projection3D = false; 
+        // 簡易アイソメトリック投影設定（斜投影・回転なし）
+        // 平面座標はそのまま、高さzの分だけ一定ベクトルずらす。
+        // 1層（66mm）あたり仰角60°方向（右上）へ LAYER_HEIGHT 分ずらす。
+        // ワールド座標は +y が画面上方向のため、ずらしは (+dx, +dy)。
+        const LAYER_HEIGHT = Math.round(RAIL_LENGTH * 66 / 216); // 1層の高さ（66mm相当）
+        const PROJ_ANGLE = Math.PI / 3; // 投影方向の仰角60°
+        const PROJ_DX_PER_LAYER = LAYER_HEIGHT * Math.cos(PROJ_ANGLE); // 1層あたりのxずらし
+        const PROJ_DY_PER_LAYER = LAYER_HEIGHT * Math.sin(PROJ_ANGLE); // 1層あたりのyずらし
+        let projection3D = false;
         let activeLayer = -1;  // -1=全階表示、0=1階(z=0)、1=2階(z=1)... 値は表示階の基準z
 
         // デバッグログ設定

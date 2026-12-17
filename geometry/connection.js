@@ -200,7 +200,7 @@ function drawAllWithGhost() {
         rail.x += dx;
         rail.y += dy;
         if (rail._dirty !== undefined) rail._dirty = true;
-        rail.draw();
+        drawRailWithProjection(rail, false);
         rail.x = origX;
         rail.y = origY;
         if (rail._dirty !== undefined) rail._dirty = true;

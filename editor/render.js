@@ -39,10 +39,10 @@
     /**
      * 単一レールのジョイントを描画
      */
-    function drawRailEndpoints(rail) {
+    function drawRailEndpoints(rail, projected = false) {
         if (!useDetailedEndpoints) return;
         
-        const endpoints = rail.getEndpoints();
+        const endpoints = projected ? rail.getEndpointsZ() : rail.getEndpoints();
         const railColor = rail.color || 'deepskyblue';
         
         endpoints.forEach(endpoint => {
@@ -54,7 +54,8 @@
                 isConvex = endpoint.id.slice(-1) == '2' || endpoint.id.slice(-1) == '4';
             }
             
-            drawJoint(ctx, endpoint.x, endpoint.y, endpoint.angle, isConvex, railColor);
+            const jp = projected ? projectPoint(endpoint.x, endpoint.y, endpoint.z) : endpoint;
+            drawJoint(ctx, jp.x, jp.y, endpoint.angle, isConvex, railColor);
         });
     }
     
@@ -82,29 +83,30 @@
             ctx.save();
             ctx.globalAlpha = visibility === 'dim' ? LAYER_DIM_ALPHA : 1.0;
             ctx.fillStyle = 'blue';
-            shape.getEndpoints().forEach(endpoint => {
+            shape.getEndpointsZ().forEach(endpoint => {
                 const epType = getEndpointType(endpoint);
+                const pp = projectPoint(endpoint.x, endpoint.y, endpoint.z);
                 
                 if (epType === 'convex') {
                     const pointAngleRad = endpoint.angle * Math.PI / 180;
                     ctx.beginPath();
-                    ctx.arc(endpoint.x, endpoint.y, 4, pointAngleRad, pointAngleRad + Math.PI);
+                    ctx.arc(pp.x, pp.y, 4, pointAngleRad, pointAngleRad + Math.PI);
                     ctx.fill();
                 } else if (epType === 'concave') {
-                    rootPoints.push({ endpoint, alpha: ctx.globalAlpha });
+                    rootPoints.push({ endpoint, pp, alpha: ctx.globalAlpha });
                 }
             });
             ctx.restore();
         });
         
         // 凹端点（受け入れる側）- オレンジ色
-        rootPoints.forEach(({ endpoint: rpoint, alpha }) => {
+        rootPoints.forEach(({ endpoint: rpoint, pp, alpha }) => {
             ctx.save();
             ctx.globalAlpha = alpha;
             ctx.fillStyle = 'orange';
             const pointAngleRad = rpoint.angle * Math.PI / 180;
             ctx.beginPath();
-            ctx.arc(rpoint.x, rpoint.y, 4, pointAngleRad + Math.PI, pointAngleRad + 2 * Math.PI);
+            ctx.arc(pp.x, pp.y, 4, pointAngleRad + Math.PI, pointAngleRad + 2 * Math.PI);
             ctx.fill();
             ctx.restore();
         });
@@ -153,7 +155,8 @@ function drawMultiLayerIcons(rail) {
         else if (ep.z < activeLayer) dir = 'down';
         if (!dir) return;
         const floor = Math.floor(ep.z) + 1; // 地上z=0が1階
-        drawLayerLinkIcon(ep.x, ep.y, dir, floor);
+        const pp = projectPoint(ep.x, ep.y, ep.z);
+        drawLayerLinkIcon(pp.x, pp.y, dir, floor);
     });
 }
 
@@ -177,6 +180,174 @@ function drawLayerLinkIcon(x, y, dir, floor) {
     ctx.textBaseline = 'middle';
     ctx.fillText((dir === 'up' ? '▲' : '▼') + floor, 0, 0);
     ctx.restore();
+}
+
+// ========================================
+// 簡易アイソメトリック投影（斜投影・回転なし）
+// 平面座標はそのまま、高さz（層単位）の分だけ
+// 一定ベクトル (PROJ_DX_PER_LAYER, PROJ_DY_PER_LAYER) ずらす。
+// projection3D がOFFのときは恒等変換。
+// ========================================
+function projectPoint(x, y, z) {
+    if (!projection3D || !z) return { x, y };
+    return { x: x + z * PROJ_DX_PER_LAYER, y: y + z * PROJ_DY_PER_LAYER };
+}
+
+function isSlopeRail(rail) {
+    return rail.railType === 'slopeStr' || rail.railType === 'slopeCurve';
+}
+
+// 中心線抽出（derived層への布石）
+// 直線系・曲線系レールの中心線ポリライン [{x, y, z}, ...] を返す。
+// zは両端点zの線形補間（坂曲線では角度比例と等価）。
+// 対象外のレール（複合レール等）は null を返す。
+function getCenterline(rail, segments) {
+    const eps = rail.getEndpointsZ();
+    if (eps.length < 2) return null;
+    const z0 = eps[0].z, z1 = eps[1].z;
+    const angleRad = rail.angle * Math.PI / 180;
+    const cos = Math.cos(angleRad), sin = Math.sin(angleRad);
+    const toWorld = (lx, ly, t) => ({
+        x: rail.x + lx * cos - ly * sin,
+        y: rail.y + lx * sin + ly * cos,
+        z: z0 + (z1 - z0) * t
+    });
+    if (rail instanceof Curve) { // SlopeCurveRail を含む
+        const n = segments || Math.max(4, Math.round(rail.turnAngle / 5));
+        const turnRad = rail.turnAngle * Math.PI / 180;
+        const pts = [];
+        for (let i = 0; i <= n; i++) {
+            const t = i / n;
+            let lx, ly;
+            if (rail.direction === DIRECTION_LEFT) {
+                const a = t * turnRad;
+                lx = -rail.radius + rail.radius * Math.cos(a);
+                ly = rail.radius * Math.sin(a);
+            } else {
+                const a = Math.PI - t * turnRad;
+                lx = rail.radius + rail.radius * Math.cos(a);
+                ly = rail.radius * Math.sin(a);
+            }
+            pts.push(toWorld(lx, ly, t));
+        }
+        return pts;
+    }
+    if (rail instanceof StraightRail) { // SlopeStraightRail を含む
+        const n = segments || (isSlopeRail(rail) ? 16 : 1);
+        const pts = [];
+        for (let i = 0; i <= n; i++) {
+            const t = i / n;
+            pts.push(toWorld(0, rail.length * t, t));
+        }
+        return pts;
+    }
+    return null;
+}
+
+// 中心線ポリラインを投影して太線で描く
+// offset: 中心線の法線方向への平行移動量（溝表現用、投影前に適用）
+function strokeProjectedCenterline(pts, width, color, offset = 0) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    pts.forEach((pt, i) => {
+        let x = pt.x, y = pt.y;
+        if (offset) {
+            const q = pts[Math.min(i + 1, pts.length - 1)];
+            const r = pts[Math.max(i - 1, 0)];
+            const dx = q.x - r.x, dy = q.y - r.y;
+            const len = Math.hypot(dx, dy) || 1;
+            x += -dy / len * offset;
+            y += dx / len * offset;
+        }
+        const sp = projectPoint(x, y, pt.z);
+        if (i === 0) ctx.moveTo(sp.x, sp.y);
+        else ctx.lineTo(sp.x, sp.y);
+    });
+    ctx.stroke();
+    ctx.restore();
+}
+
+// 坂レールを中心線投影で描く（既存の4層描画に近い見た目）
+function drawSlopeRailProjected(rail) {
+    const pts = getCenterline(rail);
+    if (!pts) { rail.draw(); return; }
+    if (useRealisticRendering) {
+        strokeProjectedCenterline(pts, 14, 'black');
+        strokeProjectedCenterline(pts, 12, rail.color);
+        strokeProjectedCenterline(pts, 6, rail.highlightColor);
+        strokeProjectedCenterline(pts, 4, rail.color);
+    } else if (useRealisticRendering2) {
+        strokeProjectedCenterline(pts, 2, 'black', 6);
+        strokeProjectedCenterline(pts, 2, 'black', -6);
+        strokeProjectedCenterline(pts, 5, rail.color);
+        strokeProjectedCenterline(pts, 3, rail.highlightColor, 3.5);
+        strokeProjectedCenterline(pts, 3, rail.highlightColor, -3.5);
+        strokeProjectedCenterline(pts, 3, rail.color, 4.5);
+        strokeProjectedCenterline(pts, 3, rail.color, -4.5);
+    } else {
+        strokeProjectedCenterline(pts, rail.width, rail.color);
+    }
+}
+
+// 橋脚の見た目描画（設置可否判定は対象外）
+// 候補位置: z>0 の端点と、中心線が取れるレールの中間点。
+// 地上点 (x, y) から投影点まで、投影ベクトル方向に柱を描く。
+function drawPiers(rail) {
+    if (!projection3D) return;
+    const candidates = [];
+    rail.getEndpointsZ().forEach(ep => {
+        if (ep.z > 0) candidates.push({ x: ep.x, y: ep.y, z: ep.z });
+    });
+    const pts = getCenterline(rail);
+    if (pts && pts.length >= 2) {
+        const mid = pts[Math.floor(pts.length / 2)];
+        if (mid.z > 0) candidates.push(mid);
+    }
+    if (candidates.length === 0) return;
+    ctx.save();
+    candidates.forEach(c => {
+        const top = projectPoint(c.x, c.y, c.z);
+        // 柱本体
+        ctx.strokeStyle = 'rgba(90,90,90,0.85)';
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'butt';
+        ctx.beginPath();
+        ctx.moveTo(c.x, c.y);
+        ctx.lineTo(top.x, top.y);
+        ctx.stroke();
+        // 柱の縁取り
+        ctx.strokeStyle = 'rgba(40,40,40,0.6)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(c.x - 3, c.y);
+        ctx.lineTo(top.x - 3, top.y);
+        ctx.moveTo(c.x + 3, c.y);
+        ctx.lineTo(top.x + 3, top.y);
+        ctx.stroke();
+    });
+    ctx.restore();
+}
+
+// 1レール分の描画（投影・橋脚・多階層アイコン込み）
+// 呼び出し側で階層表示の可否・alphaを設定済みであること
+function drawRailWithProjection(rail, detailed) {
+    if (projection3D) drawPiers(rail);
+    if (projection3D && isSlopeRail(rail)) {
+        drawSlopeRailProjected(rail);
+        if (detailed) drawRailEndpoints(rail, true);
+    } else {
+        ctx.save();
+        if (projection3D && rail.z !== 0) {
+            ctx.translate(rail.z * PROJ_DX_PER_LAYER, rail.z * PROJ_DY_PER_LAYER);
+        }
+        rail.draw();
+        if (detailed) drawRailEndpoints(rail);
+        ctx.restore();
+    }
 }
 
 function drawAll() {
@@ -233,39 +404,34 @@ function drawAll() {
 		useDetailedEndpoints = false;
 	}
 
-	// レールとジョイントの描画（描画順序修正版）
+	// レールとジョイントの描画
+	// 描画順: 端点z範囲の下限が低い順（高架が地上レールの上に重なる）
+	const sortedRails = [...rails].sort((a, b) => {
+		const ra = getRailZRange(a), rb = getRailZRange(b);
+		return (ra.zMin - rb.zMin) || (ra.zMax - rb.zMax);
+	});
 	if (useDetailedEndpoints) {
 		// 詳細モード: レール描画直後にそのジョイントを描画
-        const sortedRails = [...rails].sort((a, b) => a.z - b.z);// Z値でソートして奥から描画
 		sortedRails.forEach(rail => {
             if (!rail.skipDraw) {
             const visibility = getRailLayerVisibility(rail);
             if (visibility === 'hidden') return; // 上の階層は表示しない
             ctx.save();
             ctx.globalAlpha = visibility === 'dim' ? LAYER_DIM_ALPHA : 1.0;
-            if (projection3D && rail.z !== 0 &&
-                rail.railType !== 'slopeStr' &&
-                rail.railType !== 'slopeCurve') {
-                ctx.translate(rail.z * ISO_X, rail.z * ISO_Y);
-            }
-            rail.draw();
-            drawRailEndpoints(rail);
+            drawRailWithProjection(rail, true);
             if (visibility === 'normal') drawMultiLayerIcons(rail);
             ctx.restore();
             }
         });
 	} else {
-		// シンプルモード: 従来の方式
-		rails.forEach(rail => {
+		// シンプルモード: 端点は最後にまとめて描画
+		sortedRails.forEach(rail => {
 			if (!rail.skipDraw) {  // 画面外はスキップ
             const visibility = getRailLayerVisibility(rail);
             if (visibility === 'hidden') return; // 上の階層は表示しない
             ctx.save();
             ctx.globalAlpha = visibility === 'dim' ? LAYER_DIM_ALPHA : 1.0;
-            if (projection3D && rail.z !== 0) {
-                ctx.translate(rail.z * ISO_X, rail.z * ISO_Y);
-            }
-            rail.draw();
+            drawRailWithProjection(rail, false);
             if (visibility === 'normal') drawMultiLayerIcons(rail);
             ctx.restore();
 			}
@@ -281,7 +447,8 @@ function drawAll() {
 		ctx.strokeStyle = 'red';
 		ctx.lineWidth = 3;
 		ctx.beginPath();
-		ctx.arc(selectedEndpoint.x, selectedEndpoint.y, 8, 0, Math.PI * 2);
+		const sep = projectPoint(selectedEndpoint.x, selectedEndpoint.y, selectedEndpoint.z || 0);
+		ctx.arc(sep.x, sep.y, 8, 0, Math.PI * 2);
 		ctx.stroke();
 	}
 	
