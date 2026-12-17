@@ -55,7 +55,7 @@ const scaleFactor = 1.1;
         const ISO_X = LAYER_HEIGHT * Math.cos(ISO_ANGLE);
         const ISO_Y = LAYER_HEIGHT * Math.sin(ISO_ANGLE);
         let projection3D = false; 
-        let activeLayer = -1;  // -1=全体、0=0階、1=1階...       
+        let activeLayer = -1;  // -1=全階表示、0=1階(z=0)、1=2階(z=1)... 値は表示階の基準z
 
         // デバッグログ設定
         let isNeedJointConsole = false; // ジョイント/端点関連のコンソールログ（初期値: false = オフ）

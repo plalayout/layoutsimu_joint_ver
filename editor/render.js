@@ -76,8 +76,12 @@
         };
         
         // 凸端点（接続する側）- 青色
-        ctx.fillStyle = 'blue';
         rails.forEach(shape => {
+            const visibility = getRailLayerVisibility(shape);
+            if (visibility === 'hidden') return; // 上の階層は表示しない
+            ctx.save();
+            ctx.globalAlpha = visibility === 'dim' ? LAYER_DIM_ALPHA : 1.0;
+            ctx.fillStyle = 'blue';
             shape.getEndpoints().forEach(endpoint => {
                 const epType = getEndpointType(endpoint);
                 
@@ -87,20 +91,93 @@
                     ctx.arc(endpoint.x, endpoint.y, 4, pointAngleRad, pointAngleRad + Math.PI);
                     ctx.fill();
                 } else if (epType === 'concave') {
-                    rootPoints.push(endpoint);
+                    rootPoints.push({ endpoint, alpha: ctx.globalAlpha });
                 }
             });
+            ctx.restore();
         });
         
         // 凹端点（受け入れる側）- オレンジ色
-        ctx.fillStyle = 'orange';
-        rootPoints.forEach(rpoint => {
+        rootPoints.forEach(({ endpoint: rpoint, alpha }) => {
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            ctx.fillStyle = 'orange';
             const pointAngleRad = rpoint.angle * Math.PI / 180;
             ctx.beginPath();
             ctx.arc(rpoint.x, rpoint.y, 4, pointAngleRad + Math.PI, pointAngleRad + 2 * Math.PI);
             ctx.fill();
+            ctx.restore();
         });
     }
+
+// ========================================
+// 階層表示（地上z=0が1階、z=1が2階）
+// 表示階の基準zから+0.75までのレールを通常表示、
+// 下の階層は半透明、上の階層は非表示とする。
+// 坂レール等、端点zが異なるレールは端点z範囲で判定し、
+// 表示範囲と重なれば通常表示（境界端点には多階層アイコン）。
+// ========================================
+const LAYER_DISPLAY_SPAN = 0.75;
+const LAYER_DIM_ALPHA = 0.25;
+
+// z範囲と表示階（基準z）から表示区分を返す: 'normal' | 'dim' | 'hidden'
+function layerVisibilityForZRange(zMin, zMax, layer) {
+    if (layer === -1) return 'normal'; // 全階表示
+    if (zMax < layer) return 'dim';    // 下の階層
+    if (zMin > layer + LAYER_DISPLAY_SPAN) return 'hidden'; // 上の階層
+    return 'normal';
+}
+
+// レールの端点z範囲
+function getRailZRange(rail) {
+    const eps = rail.getEndpointsZ();
+    let zMin = rail.z, zMax = rail.z;
+    eps.forEach(ep => {
+        if (ep.z < zMin) zMin = ep.z;
+        if (ep.z > zMax) zMax = ep.z;
+    });
+    return { zMin, zMax };
+}
+
+function getRailLayerVisibility(rail, layer = activeLayer) {
+    const { zMin, zMax } = getRailZRange(rail);
+    return layerVisibilityForZRange(zMin, zMax, layer);
+}
+
+// 多階層アイコン: 表示範囲の境界を越える端点に、繋がる先の階を示す
+function drawMultiLayerIcons(rail) {
+    if (activeLayer === -1) return;
+    rail.getEndpointsZ().forEach(ep => {
+        let dir = null;
+        if (ep.z > activeLayer + LAYER_DISPLAY_SPAN) dir = 'up';
+        else if (ep.z < activeLayer) dir = 'down';
+        if (!dir) return;
+        const floor = Math.floor(ep.z) + 1; // 地上z=0が1階
+        drawLayerLinkIcon(ep.x, ep.y, dir, floor);
+    });
+}
+
+function drawLayerLinkIcon(x, y, dir, floor) {
+    const r = 11;
+    const cy = y + 18; // 端点の少し上（ワールド+yは画面上方向）
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.92)';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = dir === 'up' ? '#e65100' : '#1565c0';
+    ctx.stroke();
+    // ワールド座標はy反転しているため、文字だけ反転を戻す
+    ctx.translate(x, cy);
+    ctx.scale(1, -1);
+    ctx.fillStyle = dir === 'up' ? '#e65100' : '#1565c0';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText((dir === 'up' ? '▲' : '▼') + floor, 0, 0);
+    ctx.restore();
+}
 
 function drawAll() {
 
@@ -162,10 +239,10 @@ function drawAll() {
         const sortedRails = [...rails].sort((a, b) => a.z - b.z);// Z値でソートして奥から描画
 		sortedRails.forEach(rail => {
             if (!rail.skipDraw) {
-            const railLayer = Math.floor(rail.z);
-            const isActive = activeLayer === -1 || railLayer === activeLayer;
+            const visibility = getRailLayerVisibility(rail);
+            if (visibility === 'hidden') return; // 上の階層は表示しない
             ctx.save();
-            ctx.globalAlpha = isActive ? 1.0 : 0.25;
+            ctx.globalAlpha = visibility === 'dim' ? LAYER_DIM_ALPHA : 1.0;
             if (projection3D && rail.z !== 0 &&
                 rail.railType !== 'slopeStr' &&
                 rail.railType !== 'slopeCurve') {
@@ -173,6 +250,7 @@ function drawAll() {
             }
             rail.draw();
             drawRailEndpoints(rail);
+            if (visibility === 'normal') drawMultiLayerIcons(rail);
             ctx.restore();
             }
         });
@@ -180,11 +258,15 @@ function drawAll() {
 		// シンプルモード: 従来の方式
 		rails.forEach(rail => {
 			if (!rail.skipDraw) {  // 画面外はスキップ
+            const visibility = getRailLayerVisibility(rail);
+            if (visibility === 'hidden') return; // 上の階層は表示しない
             ctx.save();
+            ctx.globalAlpha = visibility === 'dim' ? LAYER_DIM_ALPHA : 1.0;
             if (projection3D && rail.z !== 0) {
                 ctx.translate(rail.z * ISO_X, rail.z * ISO_Y);
             }
             rail.draw();
+            if (visibility === 'normal') drawMultiLayerIcons(rail);
             ctx.restore();
 			}
 		});

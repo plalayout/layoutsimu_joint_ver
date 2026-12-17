@@ -294,7 +294,8 @@ document.getElementById('toggleProjection').addEventListener('click', () => {
 //  レイヤー管理
 function getMaxLayer() {
     if (rails.length === 0) return 0;
-    return Math.max(...rails.map(r => Math.floor(r.z)));
+    // 坂レールの上端など、端点zの最大値から最上階（基準z）を求める
+    return Math.max(...rails.map(r => Math.floor(getRailZRange(r).zMax)));
 }
 
 // レイヤー表示の更新
@@ -304,7 +305,7 @@ function updateLayerUI() {
     const btnUp = document.getElementById('layer-up');
     const btnDown = document.getElementById('layer-down');
 
-    display.textContent = activeLayer === -1 ? '全' : `${activeLayer}階`;
+    display.textContent = activeLayer === -1 ? '全' : `${activeLayer + 1}階`; // 地上(z=0)が1階
     btnUp.style.opacity = (activeLayer < maxLayer) ? '1' : '0.3';
     btnDown.style.opacity = (activeLayer >= 0) ? '1' : '0.3';
 }
