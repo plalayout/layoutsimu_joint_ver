@@ -1,0 +1,760 @@
+// 端点が複線ペアに属しているか判定
+function isDoubleEndpoint(rail, ep) {
+    if (!rail || !rail.endpointPairs || !ep) return false;
+    // ep.id は "${railId}-N" の形式、末尾の番号を取得
+    const match = ep.id && ep.id.match(/-(\d+)$/);
+    if (!match) return false;
+    const epNum = parseInt(match[1]);
+    return rail.endpointPairs.some(pair => pair.includes(epNum));
+}
+
+
+
+let groupMoveEnabled = false;
+let draggingGroup = null;
+let ghostOffset = null;   // グループ移動中のゴーストオフセット {dx, dy}
+let ghostBaseX = 0, ghostBaseY = 0;  // ドラッグ基準位置（dragging.x/yを汚さない）
+
+// 2つの端点が接続されているか判定（厳格な条件）
+function areEndpointsConnected(ep1, ep2) {
+    const dx = ep1.x - ep2.x;
+    const dy = ep1.y - ep2.y;
+    const distance = Math.sqrt(dx * dx + dy * dy);
+    
+    // 距離チェック: 厳格に（2px以内）
+    if (distance > 2) return false;
+
+    const z1 = ep1.z;
+    const z2 = ep2.z;
+    if (z1 !== undefined && z2 !== undefined) {
+        if (Math.abs(z1 - z2) > 0.01) return false;
+    }
+
+    // 端点タイプを取得（typeプロパティまたはIDから判定）
+    // 奇数(1,3,5,7)=凹(concave)、偶数(2,4,6,8)=凸(convex)
+    const getEndpointType = (ep) => {
+        if (ep.type) return ep.type;
+        const lastChar = ep.id.slice(-1);
+        const num = parseInt(lastChar);
+        if (!isNaN(num)) {
+            return num % 2 === 1 ? 'concave' : 'convex';
+        }
+        return null;
+    };
+    
+    const ep1Type = getEndpointType(ep1);
+    const ep2Type = getEndpointType(ep2);
+    
+    // 凹と凸のペアでなければ接続しない
+    const validPair = (ep1Type === 'concave' && ep2Type === 'convex') || 
+                      (ep1Type === 'convex' && ep2Type === 'concave');
+    if (!validPair) return false;
+    
+    // 角度差を計算
+    let angleDiff = Math.abs(ep1.angle - ep2.angle);
+    angleDiff = angleDiff % 360;
+    if (angleDiff > 180) angleDiff = 360 - angleDiff;
+    
+    // 角度が同じ（0度±5度）なら接続
+    const sameDirection = angleDiff < 5;
+    return sameDirection;
+}
+
+// 2つの端点がスナップ可能か判定（緩い条件）
+function canSnapEndpoints(ep1, ep2) {
+    const dx = ep1.x - ep2.x;
+    const dy = ep1.y - ep2.y;
+    const distance = Math.sqrt(dx * dx + dy * dy);
+    
+    // 距離チェック: 20px以内
+    if (distance > 20) return false;
+    
+    // 端点タイプを取得
+    const getEndpointType = (ep) => {
+        if (ep.type) return ep.type;
+        const lastChar = ep.id.slice(-1);
+        const num = parseInt(lastChar);
+        if (!isNaN(num)) {
+            return num % 2 === 1 ? 'concave' : 'convex';
+        }
+        return null;
+    };
+    
+    const ep1Type = getEndpointType(ep1);
+    const ep2Type = getEndpointType(ep2);
+    
+    // 凹と凸のペアでなければスナップ不可
+    const validPair = (ep1Type === 'concave' && ep2Type === 'convex') || 
+                      (ep1Type === 'convex' && ep2Type === 'concave');
+    if (!validPair) return false;
+    
+   // z値チェック：異なる階層間はスナップ不可
+    // 坂レールの端点（z≠0）は接続可能、平面レール同士は同一z値のみ
+    const z1 = ep1.z ?? 0;
+    const z2 = ep2.z ?? 0;
+    if (Math.abs(z1 - z2) > 0.01) return false;
+
+    // 角度差を計算
+    let angleDiff = Math.abs(ep1.angle - ep2.angle);
+    angleDiff = angleDiff % 360;
+    if (angleDiff > 180) angleDiff = 360 - angleDiff;
+    
+
+    // -90度～+90度以内（90度未満）ならスナップ可能
+    const validAngle = angleDiff < 90;
+    return validAngle;
+}
+
+// 特定の端点が他のレールと接続済みかチェック
+function isEndpointConnected(rail, endpointId) {
+    const targetEndpoint = rail.getEndpoints().find(ep => ep.id === endpointId);
+    if (!targetEndpoint) return false;
+    
+    // 他のレールの全端点をチェック
+    for (const otherRail of rails) {
+        if (otherRail === rail) continue;
+        
+        const otherEndpoints = otherRail.getEndpoints();
+        for (const otherEp of otherEndpoints) {
+            // 厳格な接続判定を使用
+            if (areEndpointsConnected(targetEndpoint, otherEp)) {
+                return true;  // 接続済み
+            }
+        }
+    }
+    return false;  // 未接続
+}
+
+// 接続されているレール群を検出
+function findConnectedGroup(startRail) {
+    const connected = new Set();
+    const queue = [startRail];
+    connected.add(startRail);
+    
+    while (queue.length > 0) {
+        const current = queue.shift();
+        const currentEndpoints = current.getEndpointsZ();
+        
+        // 全レールをチェック
+        rails.forEach(other => {
+            if (connected.has(other)) return;
+            
+            const otherEndpoints = other.getEndpointsZ();
+            
+            // 端点同士が接続されているかチェック
+            for (const ep1 of currentEndpoints) {
+                for (const ep2 of otherEndpoints) {
+                    if (areEndpointsConnected(ep1, ep2)) {
+                        // Nbは辿らない
+                        if (other instanceof FlagRail && other.breakGroup) return;
+                        if (current instanceof FlagRail && current.breakGroup) return;
+
+                        // 接続点の座標にNbが存在する場合は壁として機能
+                        const hasBreakAt = rails.some(r =>
+                            r instanceof FlagRail && r.breakGroup &&
+                            Math.abs(r.x - ep1.x) < 2 && Math.abs(r.y - ep1.y) < 2
+                        );
+                        if (hasBreakAt) return;
+
+                        connected.add(other);
+                        queue.push(other);
+                        return;
+                    }
+                }
+            }
+        });
+    }
+    
+    return Array.from(connected);
+}
+
+// グループ全体を移動
+function moveGroup(group, dx, dy) {
+    group.forEach(rail => {
+        rail.x += dx;
+        rail.y += dy;
+        if (rail._dirty !== undefined) rail._dirty = true;
+    });
+}
+
+// ゴースト描画: グループ移動中に x/y を変えずオフセットだけで描画
+function drawAllWithGhost() {
+    // 通常描画（全レールそのまま）
+    drawAll();
+
+    if (!ghostOffset || !draggingGroup) return;
+    const { dx, dy } = ghostOffset;
+    if (dx === 0 && dy === 0) return;
+
+    // drawAll() は末尾で ctx.restore() するため transform がリセットされる
+    // → drawAll と同じ変換を明示的に再設定する
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.translate(0, canvas.height);
+    ctx.translate(canvasOffsetX, -canvasOffsetY);
+    ctx.scale(scale, -scale);
+    ctx.globalAlpha = 0.6;
+
+    draggingGroup.forEach(rail => {
+        const origX = rail.x, origY = rail.y;
+        rail.x += dx;
+        rail.y += dy;
+        if (rail._dirty !== undefined) rail._dirty = true;
+        rail.draw();
+        rail.x = origX;
+        rail.y = origY;
+        if (rail._dirty !== undefined) rail._dirty = true;
+    });
+
+    ctx.restore();
+}
+
+// グリップ位置に基づいてインテリジェントにグループを検出
+function findGroupByGripPosition(rail, gripX, gripY) {
+    const endpoints = rail.getEndpoints();
+    
+    // 各端点からグリップ位置までの距離を計算
+    let closestEndpoint = null;
+    let closestDistance = Infinity;
+    
+    endpoints.forEach(ep => {
+        const dx = gripX - ep.x;
+        const dy = gripY - ep.y;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+        
+        if (distance < closestDistance) {
+            closestDistance = distance;
+            closestEndpoint = ep;
+        }
+    });
+    
+    // グリップ位置による判定
+    if (closestDistance <= 20) {
+        // 20px以内: ジョイント近く → この端点で切断して反対側のみ移動
+        if (isNeedJointConsole) console.log('Grip near endpoint:', closestEndpoint.id, 'distance:', closestDistance.toFixed(1));
+        return findGroupExcludingEndpoint(rail, closestEndpoint);
+    } else if (closestDistance >= 24) {
+        // 24px以遠: レール中央 → 全グループ移動
+        if (isNeedJointConsole) console.log('Grip at center, full group move');
+        return findConnectedGroup(rail);
+    } else {
+        // 20-23px: デッドゾーン → 単独移動
+        if (isNeedJointConsole) console.log('Grip in dead zone (20-23px), single rail move');
+        return null;
+    }
+}
+
+// 特定の端点を除外してグループを検出（複線レールのペア接続を考慮）
+function findGroupExcludingEndpoint(startRail, excludeEndpoint) {
+    // まず、除外する端点に接続しているレールを特定
+    let excludedRails = new Set();
+    
+    // 複線レールの場合、ペアになっている端点も一緒に除外する必要がある
+    let excludeEndpointIds = [excludeEndpoint.id];
+    
+    if (startRail.isDoubleTrack && startRail.endpointPairs) {
+        // 除外する端点の番号を取得
+        const excludeNum = parseInt(excludeEndpoint.id.slice(-1));
+        
+        // このendpointPairs内に含まれていれば、ペア全体を除外
+        startRail.endpointPairs.forEach(pair => {
+            if (pair.includes(excludeNum)) {
+                // このペアの全端点を除外リストに追加
+                pair.forEach(num => {
+                    excludeEndpointIds.push(`${startRail.id}-${num}`);
+                });
+                if (isNeedJointConsole) console.log('Double track detected, excluding pair:', pair);
+            }
+        });
+    }
+    
+    if (isNeedJointConsole) console.log('Excluding endpoints:', excludeEndpointIds);
+    
+    // 除外する端点群に接続している全レールを特定
+    const allStartEndpoints = startRail.getEndpointsZ();
+    allStartEndpoints.forEach(startEp => {
+        if (excludeEndpointIds.includes(startEp.id)) {
+            // この端点に接続しているレールを探す
+            rails.forEach(other => {
+                if (other === startRail) return;
+                
+                const otherEndpoints = other.getEndpointsZ();
+                for (const otherEp of otherEndpoints) {
+                    if (areEndpointsConnected(startEp, otherEp)) {
+                        excludedRails.add(other);
+                        if (isNeedJointConsole) console.log('Excluding rail:', other.id, 'connected via', startEp.id, '-', otherEp.id);
+                    }
+                }
+            });
+        }
+    });
+    
+    if (isNeedJointConsole) console.log('Total excluded rails:', excludedRails.size);
+    
+    // グループ検出（除外するレール群との接続は全て無視）
+    const connected = new Set();
+    const queue = [startRail];
+    connected.add(startRail);
+    
+    while (queue.length > 0) {
+        const current = queue.shift();
+        const currentEndpoints = current.getEndpointsZ();
+        
+        // 全レールをチェック
+        rails.forEach(other => {
+            if (connected.has(other)) return;
+            
+            // 除外するレールへの接続はスキップ
+            if (excludedRails.has(other)) {
+                return;
+            }
+            
+            const otherEndpoints = other.getEndpointsZ();
+            
+            // 端点同士が接続されているかチェック
+            for (const ep1 of currentEndpoints) {
+                // startRailの除外端点群はスキップ
+                if (current === startRail && excludeEndpointIds.includes(ep1.id)) {
+                    continue;
+                }
+                
+                for (const ep2 of otherEndpoints) {
+                    if (areEndpointsConnected(ep1, ep2)) {
+                        // Nbは辿らない
+                        if (other instanceof FlagRail && other.breakGroup) return;
+                        if (current instanceof FlagRail && current.breakGroup) return;
+
+                        // 接続点の座標にNbが存在する場合は壁として機能
+                        const hasBreakAt = rails.some(r =>
+                            r instanceof FlagRail && r.breakGroup &&
+                            Math.abs(r.x - ep1.x) < 2 && Math.abs(r.y - ep1.y) < 2
+                        );
+                        if (hasBreakAt) return;
+
+                        connected.add(other);
+                        queue.push(other);
+                        return;
+                    }
+                }
+            }
+        });
+    }
+    
+    return Array.from(connected);
+}
+
+// グループ全体を回転
+function rotateGroup(group, centerX, centerY, angleDelta) {
+    const angleRad = angleDelta * Math.PI / 180;
+    const cos = Math.cos(angleRad);
+    const sin = Math.sin(angleRad);
+    
+    group.forEach(rail => {
+        // 中心からの相対位置を計算
+        const dx = rail.x - centerX;
+        const dy = rail.y - centerY;
+        
+        // 回転後の位置を計算
+        const newDx = dx * cos - dy * sin;
+        const newDy = dx * sin + dy * cos;
+        
+        // 新しい位置を設定
+        rail.x = centerX + newDx;
+
+        if (rail._dirty !== undefined) rail._dirty = true;
+        rail.y = centerY + newDy;
+
+        if (rail._dirty !== undefined) rail._dirty = true;
+        
+        // レール自体の角度も回転
+        rail.angle += angleDelta;
+
+        if (rail._dirty !== undefined) rail._dirty = true;
+        if (rail._dirty !== undefined) rail._dirty = true;
+    });
+}
+
+/**
+ * レールを回転（コンテキストメニューと≡メニューの共通処理）
+ * @param {RailBase} rail - 対象レール
+ * @param {number} deltaAngle - 回転角度（+45=反時計回り, -45=時計回り）
+ */
+function rotateRail(rail, deltaAngle) {
+    const eps = rail.getEndpoints();
+    const ep0 = eps[0], ep1 = eps[1] || eps[0];
+    const cx = (ep0.x + ep1.x) / 2;
+    const cy = (ep0.y + ep1.y) / 2;
+
+    if (groupMoveEnabled) {
+        // グループ移動モード: 接続されたレール全体を回転
+        const group = findConnectedGroup(rail);
+        rotateGroup(group, cx, cy, deltaAngle);
+    } else {
+        // 通常モード: 中点を中心に回転
+        rotateRailAroundPoint(rail, cx, cy, deltaAngle);
+    }
+    drawAll();
+}
+
+/**
+ * レールを削除（コンテキストメニューと≡メニューの共通処理）
+ * @param {RailBase} rail - 対象レール
+ */
+function deleteRail(rail) {
+    const index = rails.indexOf(rail);
+    if (rails.length === 0) fsSrlVisible = false;
+    if (index > -1) {
+        rails.splice(index, 1);
+    }
+    // 削除後の状態管理
+    railProgression.rail = null;
+    railProgression.endpointIndex = 1;
+    railProgression.isReversed = false;
+    if (rails.length > 0 && !railProgression.rail) {
+        LastselectedShape = rails.slice(-1)[0];
+    }
+    drawAll();
+}
+
+// ==========================================
+// コンテキストメニュー: 共通アクション関数
+// ==========================================
+
+const menuActions = {
+    rotateRight: (rail) => {
+        rotateRail(rail, -45);
+    },
+    
+    rotateLeft: (rail) => {
+        rotateRail(rail, +45);
+    },
+    
+    toggleType: (rail) => {
+        if (rail.toggleType) {
+            rail.toggleType();
+            drawAll();
+        }
+    },
+    
+    toggleReverse: (rail) => {
+        if (rail.toggleReverse) {
+            rail.toggleReverse();
+            drawAll();
+        }
+    },
+    
+    duplicate: (rail) => {
+        if (typeof rail.getRailType === 'function') {
+            const railType = rail.getRailType();
+            const options = {
+                x: rail.x + 100,
+                y: rail.y + 100,
+                angle: rail.angle
+            };
+            
+            if (typeof rail.getRailOptions === 'function') {
+                Object.assign(options, rail.getRailOptions());
+            }
+            
+            addRailByType(railType, options);
+            drawAll();
+        }
+    },
+    
+    delete: (rail) => {
+        deleteRail(rail);
+    },
+    
+    editLabel: (rail) => {
+        if (rail instanceof FlagRail || rail instanceof ConcaveJointRail) {
+            const currentLabel = rail.label || rail.defaultLabel();
+            const newLabel = prompt('ラベルを入力してください:', currentLabel);
+            if (newLabel !== null) {
+                rail.label = newLabel;
+                drawAll();
+            }
+        }
+    }
+};
+
+// グループ全体をスナップ
+function snapGroupToClosestEndpoint(group, draggedRail) {
+    // 描画軽減: 縮尺が小さい時はスナップ無効
+    if (usePerformanceMode && scale < 0.5) {
+        return;
+    }
+
+    // グループをSetで管理（includes より高速）
+    const groupSet = new Set(group);
+
+    // グループ内の未接続端点のみ収集
+    let allEndpoints = [];
+    group.forEach(rail => {
+        rail.getEndpointsZ().forEach(ep => {
+            if (!isEndpointConnected(rail, ep.id)) {
+                allEndpoints.push({ rail, endpoint: ep });
+            }
+        });
+    });
+
+    // キャッシュを更新してからスナップ対象を絞る
+    nearbyRailsCacheValid = false;
+    updateNearbyRailsCache();
+    const nearbyRails = getNearbyRails(draggedRail, 500);
+
+    // グループ外の未接続端点のみ収集
+    let externalEndpoints = [];
+    nearbyRails.forEach(rail => {
+        if (!groupSet.has(rail)) {
+            rail.getEndpointsZ().forEach(ep => {
+                if (!isEndpointConnected(rail, ep.id)) {
+                    externalEndpoints.push({ rail, endpoint: ep });
+                }
+            });
+        }
+    });
+
+    // 最も近い端点ペアを見つける
+    let closestPair = null;
+    let closestDistance = Infinity;
+
+    allEndpoints.forEach(groupEp => {
+        externalEndpoints.forEach(extEp => {
+            if (!canSnapEndpoints(groupEp.endpoint, extEp.endpoint)) return;
+            const dx = groupEp.endpoint.x - extEp.endpoint.x;
+            const dy = groupEp.endpoint.y - extEp.endpoint.y;
+            const dist = dx*dx + dy*dy;  // sqrt不要（比較だけ）
+            if (dist < closestDistance) {
+                closestDistance = dist;
+                closestPair = { groupEndpoint: groupEp, externalEndpoint: extEp };
+            }
+        });
+    });
+
+    if (closestPair) {
+        const groupEp = closestPair.groupEndpoint.endpoint;
+        const extEp  = closestPair.externalEndpoint.endpoint;
+
+        // 角度差がほぼ0なら回転スキップ（_sync 全走らせない）
+        const angleDiff = extEp.angle - groupEp.angle;
+        const normalizedDiff = ((angleDiff % 360) + 360) % 360;
+        if (normalizedDiff > 0.01 && normalizedDiff < 359.99) {
+            rotateGroup(group, draggedRail.x, draggedRail.y, angleDiff);
+        }
+
+        // 回転後の端点位置で平行移動
+        const updatedGroupEp = closestPair.groupEndpoint.rail
+            .getEndpoints().find(ep => ep.id === groupEp.id);
+        if (updatedGroupEp) {
+            moveGroup(group, extEp.x - updatedGroupEp.x, extEp.y - updatedGroupEp.y);
+        }
+        return true;
+    }
+    return false;
+}
+
+// レールを指定点を中心に回転（グループ移動と共通化）
+function rotateRailAroundPoint(rail, centerX, centerY, angleDelta) {
+    const angleRad = angleDelta * Math.PI / 180;
+    const cos = Math.cos(angleRad);
+    const sin = Math.sin(angleRad);
+    
+    // 中心からの相対位置
+    const dx = rail.x - centerX;
+    const dy = rail.y - centerY;
+    
+    // 回転後の位置
+    const newDx = dx * cos - dy * sin;
+    const newDy = dx * sin + dy * cos;
+    
+    rail.x = centerX + newDx;
+
+    if (rail._dirty !== undefined) rail._dirty = true;
+    rail.y = centerY + newDy;
+
+    if (rail._dirty !== undefined) rail._dirty = true;
+    rail.angle += angleDelta;
+
+    if (rail._dirty !== undefined) rail._dirty = true;
+    if (rail._dirty !== undefined) rail._dirty = true;
+        if (rail._dirty !== undefined) rail._dirty = true;
+}
+
+function propagateZ(startRail) {
+    const visited = new Set();
+    const queue = [startRail];
+    visited.add(startRail.id);
+
+    while (queue.length > 0) {
+        const current = queue.shift();
+        const currentEps = current.getEndpoints();
+
+        rails.forEach(other => {
+            if (visited.has(other.id)) return;
+            if (other instanceof FlagRail && other.breakGroup) return;
+
+            const otherEps = other.getEndpoints();
+
+            for (const ep1 of currentEps) {
+                for (const ep2 of otherEps) {
+                    if (!areEndpointsConnected(ep1, ep2)) continue;
+
+                    const matchedZ = ep1.z ?? current.z ?? 0;
+                    const localZ = ep2.z ?? other.z ?? 0;
+                    const newZ = matchedZ - (localZ - other.z);
+
+                    if (Math.abs(newZ - other.z) > 0.001) {
+                        other.z = newZ;
+                    }
+
+                    visited.add(other.id);
+                    queue.push(other);
+                    break;
+                }
+                if (visited.has(other.id)) break;
+            }
+        });
+    }
+}
+
+function snapToClosestEndpoint(shape) {
+    // 描画軽減: 縮尺が小さい時はスナップ無効
+    if (usePerformanceMode && scale < 0.5) {
+        return;  // ズーム50%未満ではスナップしない
+    }
+    
+    const endpoints = shape.getEndpointsZ();
+    let closestEndpoint = null;
+    let closestDistance = Infinity;
+
+    // 描画軽減: 近くのレールのみチェック
+    const nearbyRails = getNearbyRails(shape, 500);
+    
+    nearbyRails.forEach(otherShape => {
+        if (otherShape !== shape) {
+            otherShape.getEndpointsZ().forEach(endpoint => {
+                endpoints.forEach(shapeEndpoint => {
+                    // 両端点が未接続かチェック
+                    if (isEndpointConnected(shape, shapeEndpoint.id)) return;
+                    if (isEndpointConnected(otherShape, endpoint.id)) return;
+                    
+                    // スナップ可能かチェック（緩い条件: 20px, -90～+90度）
+                    if (!canSnapEndpoints(shapeEndpoint, endpoint)) return;
+                    
+                    const dx = shapeEndpoint.x - endpoint.x;
+                    const dy = shapeEndpoint.y - endpoint.y;
+                    const distance = Math.sqrt(dx * dx + dy * dy);
+                    
+                    if (distance < closestDistance) {
+                        closestDistance = distance;
+                        closestEndpoint = { shape: otherShape, endpoint, shapeEndpoint };
+                    }
+                });
+            });
+        }
+    });
+
+    if (closestEndpoint) {
+        // 角度を合わせる
+        const angleDiff = closestEndpoint.endpoint.angle - closestEndpoint.shapeEndpoint.angle;
+        shape.angle += angleDiff;
+        if (shape._dirty !== undefined) shape._dirty = true;
+
+        // 再度端点を計算
+        const newEndpoints = shape.getEndpointsZ();
+        const newEndpoint = newEndpoints.find(ep => ep.id === closestEndpoint.shapeEndpoint.id);
+
+        // 位置を合わせる
+        const dx = closestEndpoint.endpoint.x - newEndpoint.x;
+        const dy = closestEndpoint.endpoint.y - newEndpoint.y;
+        shape.x += dx;
+        shape.y += dy;
+        if (shape._dirty !== undefined) shape._dirty = true;
+
+        // 接続先端点のz値から自レールのzを逆算して設定
+        // snapToClosestEndpoint の z伝播部分を修正
+        const matchedZ = closestEndpoint.endpoint.z ?? closestEndpoint.shape.z ?? 0;
+        const localZ = newEndpoint.z ?? shape.z ?? 0;
+        const newZ = matchedZ - (localZ - shape.z);
+
+        // マイナスになるならスナップキャンセル
+        if (newZ < 0) return;
+
+        shape.z = newZ;
+    }
+}
+
+   
+    let lastTouchTime = 0;// ダブルタップ判定用
+    let touchStartPos = null;// タップ位置記録用
+    const activePointers = new Map();// アクティブなポインタを管理（pointerId → {x, y}）
+    let lastTouchDistance = 0;// ピンチ距離の記録用
+    let lastPinchCenterX = 0;// ピンチ中心の記録用
+    let lastPinchCenterY = 0;// ピンチ中心の記録用
+
+    canvas.addEventListener('dblclick', (e) => {
+        const screenX = e.offsetX;
+        const screenY = e.offsetY;
+        const world = screenToWorld(screenX, screenY);
+
+        // 旗レールのラベル編集を優先チェック
+        for (const rail of rails) {
+            if (rail instanceof ZeroLengthRailBase && rail.hitTestFlag(screenX, screenY)) {
+                const newLabel = prompt('ラベルを入力:', rail.label);
+                if (newLabel !== null) {
+                    rail.label = newLabel;
+                    drawAll();
+                }
+                return;
+            }
+        }
+
+        // 通常レールの削除
+        rails.forEach((rect, index) => {
+            if (rect.contains(world.x, world.y)) {
+                rails.splice(index, 1);
+                drawAll();
+            }
+        });
+    }); 
+
+    canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    
+    // マウス位置（スクリーン座標）
+    const mouseX = e.offsetX;
+    const mouseY = e.offsetY;
+    
+    // ズーム前のマウス位置（ワールド座標）
+    const worldBeforeZoom = screenToWorld(mouseX, mouseY);
+    
+    // ズーム実行
+    const oldScale = scale;
+    if (e.deltaY < 0) {
+        // ズームイン
+        scale *= scaleFactor;
+    } else {
+        // ズームアウト
+        scale /= scaleFactor;
+    }
+    
+    // ズーム後のマウス位置（ワールド座標）を計算
+    // スクリーン座標からワールド座標への変換式:
+    // worldX = (screenX - canvasOffsetX) / scale
+    // worldY = (canvH - screenY - canvasOffsetY) / scale
+    //
+    // ズーム前後でマウス位置のワールド座標を一致させるため、
+    // canvasOffsetを調整する
+    const worldAfterZoom = screenToWorld(mouseX, mouseY);
+    
+    // ワールド座標のズレを補正（符号を逆転）
+    const worldDeltaX = worldAfterZoom.x - worldBeforeZoom.x;
+    const worldDeltaY = worldAfterZoom.y - worldBeforeZoom.y;
+    
+    // オフセットを調整してズレを補正
+    canvasOffsetX += worldDeltaX * scale;
+    canvasOffsetY += worldDeltaY * scale;
+    
+    drawAll();
+});
+
