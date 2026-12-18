@@ -88,11 +88,7 @@ function canSnapEndpoints(ep1, ep2) {
                       (ep1Type === 'convex' && ep2Type === 'concave');
     if (!validPair) return false;
     
-   // z値チェック：異なる階層間はスナップ不可
-    // 坂レールの端点（z≠0）は接続可能、平面レール同士は同一z値のみ
-    const z1 = ep1.z ?? 0;
-    const z2 = ep2.z ?? 0;
-    if (Math.abs(z1 - z2) > 0.01) return false;
+    // zの扱い（接続/位置合わせ/不可）は snapKindForEndpoints で判定する
 
     // 角度差を計算
     let angleDiff = Math.abs(ep1.angle - ep2.angle);
@@ -105,18 +101,87 @@ function canSnapEndpoints(ep1, ep2) {
     return validAngle;
 }
 
+
+// スナップ候補の種別判定（2026-12-18仕様）
+// 表示階の範囲 n〜n+0.75（n=activeLayer、地上z=0が1階）にある端点が対象。
+// 戻り値: 'connect'（接続） | 'align'（下の階層への位置合わせのみ） | null
+function snapKindForEndpoints(movingEp, targetEp) {
+    const mz = movingEp.z ?? 0;
+    const tz = targetEp.z ?? 0;
+    const span = (typeof LAYER_DISPLAY_SPAN !== 'undefined') ? LAYER_DISPLAY_SPAN : 0.75;
+    const inDisplay = activeLayer < 0 ||
+        (tz >= activeLayer - 0.01 && tz <= activeLayer + span + 0.01);
+    // 同じ階（z一致）で表示範囲内: 接続（最優先）
+    if (Math.abs(mz - tz) <= 0.01 && inDisplay) return 'connect';
+    // 表示階の範囲内にある端点へ、下から持ち上げて接続
+    // （2階表示中にz=0の新規レールが2階端点へ吸着しない問題への対処）
+    if (activeLayer >= 0 && inDisplay && mz < tz - 0.01) return 'connect';
+    // 下の階層の端点: 位置合わせのみ（zは変えず接続扱いにしない）
+    if (tz < mz - 0.01) return 'align';
+    return null;
+}
+
+// 下の階層への位置合わせで、間にレール本体が挟まっているか
+// 平面上で候補端点位置に、対象・移動レール以外のレール本体
+// （そのレールの端点付近ではない部分）が重なり、かつそのレールの
+// z範囲が候補端点zと移動端点zの間にある場合に「挟む」とみなす。
+// 例: 倍直線の非ジョイント部分の下にあるジョイントへは合わせない。
+function isAlignOccluded(targetEp, movingZ, excludeRails) {
+    const tz = targetEp.z ?? 0;
+    for (const rail of rails) {
+        if (excludeRails.has(rail)) continue;
+        const range = (typeof getRailZRange === 'function')
+            ? getRailZRange(rail) : { zMin: rail.z, zMax: rail.z };
+        if (range.zMax <= tz + 0.01) continue;   // 候補以下は挟まない
+        if (range.zMin > movingZ + 0.01) continue; // 移動レールより上は挟まない
+        if (!rail.contains(targetEp.x, targetEp.y)) continue;
+        // そのレール自身のジョイント付近なら本体ではない
+        const nearJoint = rail.getEndpointsZ().some(ep =>
+            Math.hypot(ep.x - targetEp.x, ep.y - targetEp.y) <= 12);
+        if (!nearJoint) return true;
+    }
+    return false;
+}
+
+// 移動側端点リストと外部端点リストから最良のスナップ候補を探す
+// 優先順位: 接続 > 位置合わせ、同種別内では距離が近いもの
+function findSnapCandidate(movingList, externalList, excludeRails) {
+    let best = null;
+    movingList.forEach(m => {
+        externalList.forEach(t => {
+            if (!canSnapEndpoints(m.endpoint, t.endpoint)) return;
+            const kind = snapKindForEndpoints(m.endpoint, t.endpoint);
+            if (!kind) return;
+            if (kind === 'align') {
+                const excl = new Set(excludeRails);
+                excl.add(t.rail);
+                if (isAlignOccluded(t.endpoint, m.endpoint.z ?? 0, excl)) return;
+            }
+            const dx = m.endpoint.x - t.endpoint.x;
+            const dy = m.endpoint.y - t.endpoint.y;
+            const dist = Math.hypot(dx, dy);
+            const rank = kind === 'connect' ? 0 : 1;
+            if (!best || rank < best.rank ||
+                (rank === best.rank && dist < best.dist)) {
+                best = { kind, rank, dist, moving: m, target: t };
+            }
+        });
+    });
+    return best;
+}
+
 // 特定の端点が他のレールと接続済みかチェック
 function isEndpointConnected(rail, endpointId) {
-    const targetEndpoint = rail.getEndpoints().find(ep => ep.id === endpointId);
+    const targetEndpoint = rail.getEndpointsZ().find(ep => ep.id === endpointId);
     if (!targetEndpoint) return false;
     
     // 他のレールの全端点をチェック
     for (const otherRail of rails) {
         if (otherRail === rail) continue;
         
-        const otherEndpoints = otherRail.getEndpoints();
+        const otherEndpoints = otherRail.getEndpointsZ();
         for (const otherEp of otherEndpoints) {
-            // 厳格な接続判定を使用
+            // 厳格な接続判定を使用（z込み。別階層の同位置端点を接続済みと誤判定しない）
             if (areEndpointsConnected(targetEndpoint, otherEp)) {
                 return true;  // 接続済み
             }
@@ -449,7 +514,8 @@ const menuActions = {
             const options = {
                 x: rail.x + 100,
                 y: rail.y + 100,
-                angle: rail.angle
+                angle: rail.angle,
+                z: rail.z
             };
             
             if (typeof rail.getRailOptions === 'function') {
@@ -514,26 +580,21 @@ function snapGroupToClosestEndpoint(group, draggedRail) {
         }
     });
 
-    // 最も近い端点ペアを見つける
-    let closestPair = null;
-    let closestDistance = Infinity;
+    // 最良のスナップ候補（接続優先、次に下の階層への位置合わせ）
+    const candidate = findSnapCandidate(allEndpoints, externalEndpoints, groupSet);
 
-    allEndpoints.forEach(groupEp => {
-        externalEndpoints.forEach(extEp => {
-            if (!canSnapEndpoints(groupEp.endpoint, extEp.endpoint)) return;
-            const dx = groupEp.endpoint.x - extEp.endpoint.x;
-            const dy = groupEp.endpoint.y - extEp.endpoint.y;
-            const dist = dx*dx + dy*dy;  // sqrt不要（比較だけ）
-            if (dist < closestDistance) {
-                closestDistance = dist;
-                closestPair = { groupEndpoint: groupEp, externalEndpoint: extEp };
+    if (candidate) {
+        const groupEp = candidate.moving.endpoint;
+        const extEp  = candidate.target.endpoint;
+
+        // 接続の場合、グループ全体のzを接続先に合わせる（位置合わせでは変えない）
+        if (candidate.kind === 'connect') {
+            const dz = (extEp.z ?? 0) - (groupEp.z ?? 0);
+            if (Math.abs(dz) > 0.01) {
+                if (group.some(rail => rail.z + dz < -0.01)) return false;
+                group.forEach(rail => { rail.z += dz; });
             }
-        });
-    });
-
-    if (closestPair) {
-        const groupEp = closestPair.groupEndpoint.endpoint;
-        const extEp  = closestPair.externalEndpoint.endpoint;
+        }
 
         // 角度差がほぼ0なら回転スキップ（_sync 全走らせない）
         const angleDiff = extEp.angle - groupEp.angle;
@@ -543,8 +604,8 @@ function snapGroupToClosestEndpoint(group, draggedRail) {
         }
 
         // 回転後の端点位置で平行移動
-        const updatedGroupEp = closestPair.groupEndpoint.rail
-            .getEndpoints().find(ep => ep.id === groupEp.id);
+        const updatedGroupEp = candidate.moving.rail
+            .getEndpointsZ().find(ep => ep.id === groupEp.id);
         if (updatedGroupEp) {
             moveGroup(group, extEp.x - updatedGroupEp.x, extEp.y - updatedGroupEp.y);
         }
@@ -622,69 +683,54 @@ function snapToClosestEndpoint(shape) {
     if (usePerformanceMode && scale < 0.5) {
         return;  // ズーム50%未満ではスナップしない
     }
-    
-    const endpoints = shape.getEndpointsZ();
-    let closestEndpoint = null;
-    let closestDistance = Infinity;
 
-    // 描画軽減: 近くのレールのみチェック
-    const nearbyRails = getNearbyRails(shape, 500);
-    
-    nearbyRails.forEach(otherShape => {
-        if (otherShape !== shape) {
-            otherShape.getEndpointsZ().forEach(endpoint => {
-                endpoints.forEach(shapeEndpoint => {
-                    // 両端点が未接続かチェック
-                    if (isEndpointConnected(shape, shapeEndpoint.id)) return;
-                    if (isEndpointConnected(otherShape, endpoint.id)) return;
-                    
-                    // スナップ可能かチェック（緩い条件: 20px, -90～+90度）
-                    if (!canSnapEndpoints(shapeEndpoint, endpoint)) return;
-                    
-                    const dx = shapeEndpoint.x - endpoint.x;
-                    const dy = shapeEndpoint.y - endpoint.y;
-                    const distance = Math.sqrt(dx * dx + dy * dy);
-                    
-                    if (distance < closestDistance) {
-                        closestDistance = distance;
-                        closestEndpoint = { shape: otherShape, endpoint, shapeEndpoint };
-                    }
-                });
-            });
-        }
+    // 移動側の未接続端点
+    const movingList = shape.getEndpointsZ()
+        .filter(ep => !isEndpointConnected(shape, ep.id))
+        .map(ep => ({ rail: shape, endpoint: ep }));
+
+    // 外部（近傍）の未接続端点
+    const externalList = [];
+    getNearbyRails(shape, 500).forEach(otherShape => {
+        if (otherShape === shape) return;
+        otherShape.getEndpointsZ().forEach(ep => {
+            if (!isEndpointConnected(otherShape, ep.id)) {
+                externalList.push({ rail: otherShape, endpoint: ep });
+            }
+        });
     });
 
-    if (closestEndpoint) {
-        // 角度を合わせる
-        const angleDiff = closestEndpoint.endpoint.angle - closestEndpoint.shapeEndpoint.angle;
-        shape.angle += angleDiff;
-        if (shape._dirty !== undefined) shape._dirty = true;
+    const candidate = findSnapCandidate(movingList, externalList, new Set([shape]));
+    if (!candidate) return;
 
-        // 再度端点を計算
-        const newEndpoints = shape.getEndpointsZ();
-        const newEndpoint = newEndpoints.find(ep => ep.id === closestEndpoint.shapeEndpoint.id);
+    const shapeEndpoint = candidate.moving.endpoint;
+    const targetEndpoint = candidate.target.endpoint;
 
-        // 位置を合わせる
-        const dx = closestEndpoint.endpoint.x - newEndpoint.x;
-        const dy = closestEndpoint.endpoint.y - newEndpoint.y;
-        shape.x += dx;
-        shape.y += dy;
-        if (shape._dirty !== undefined) shape._dirty = true;
+    // 接続の場合の新zを先に計算し、マイナスなら何もせずキャンセル
+    let newZ = shape.z;
+    if (candidate.kind === 'connect') {
+        const matchedZ = targetEndpoint.z ?? candidate.target.rail.z ?? 0;
+        const localZ = shapeEndpoint.z ?? shape.z ?? 0;
+        newZ = matchedZ - (localZ - shape.z);
+        if (newZ < -0.01) return;
+    }
 
-        // 接続先端点のz値から自レールのzを逆算して設定
-        // snapToClosestEndpoint の z伝播部分を修正
-        const matchedZ = closestEndpoint.endpoint.z ?? closestEndpoint.shape.z ?? 0;
-        const localZ = newEndpoint.z ?? shape.z ?? 0;
-        const newZ = matchedZ - (localZ - shape.z);
+    // 角度を合わせる
+    shape.angle += targetEndpoint.angle - shapeEndpoint.angle;
+    if (shape._dirty !== undefined) shape._dirty = true;
 
-        // マイナスになるならスナップキャンセル
-        if (newZ < 0) return;
+    // 位置を合わせる
+    const newEndpoint = shape.getEndpointsZ().find(ep => ep.id === shapeEndpoint.id);
+    shape.x += targetEndpoint.x - newEndpoint.x;
+    shape.y += targetEndpoint.y - newEndpoint.y;
+    if (shape._dirty !== undefined) shape._dirty = true;
 
-        shape.z = newZ;
+    // 接続時のみzを設定（位置合わせではzを変えない）
+    if (candidate.kind === 'connect') {
+        shape.z = Math.max(0, newZ);
     }
 }
 
-   
     let lastTouchTime = 0;// ダブルタップ判定用
     let touchStartPos = null;// タップ位置記録用
     const activePointers = new Map();// アクティブなポインタを管理（pointerId → {x, y}）
