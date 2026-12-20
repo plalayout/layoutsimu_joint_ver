@@ -114,47 +114,75 @@
 
 // ========================================
 // 階層表示（地上z=0が1階、z=1が2階）
-// 表示階の基準zから+0.75までのレールを通常表示、
-// 下の階層は半透明、上の階層は非表示とする。
-// 坂レール等、端点zが異なるレールは端点z範囲で判定し、
-// 表示範囲と重なれば通常表示（境界端点には多階層アイコン）。
+// スクリーニングは所属階（最低点の階、2026-12-20決定）で一貫させる:
+// 所属階＝表示階のレールだけ通常表示し、所属階が下なら半透明（dim）、
+// 上なら非表示（hidden）。坂レールが所属階と上の階の両方で通常表示
+// される「ゆれ」をなくすため、端点z範囲の重なりでは判定しない。
+// 階をまたぐ端点には多階層アイコンを出し、接続先の階が分かるようにする
+// （上の階表示では dim の坂レールにもアイコンを出す）。
+// LAYER_DISPLAY_SPAN は「その階の0/4〜3/4」の範囲として、
+// スナップ・新規追加の同階判定に使う。
 // ========================================
 const LAYER_DISPLAY_SPAN = 0.75;
 const LAYER_DIM_ALPHA = 0.25;
 
-// z範囲と表示階（基準z）から表示区分を返す: 'normal' | 'dim' | 'hidden'
-function layerVisibilityForZRange(zMin, zMax, layer) {
+// 所属階の基準zと表示階（基準z）から表示区分を返す
+function layerVisibilityForFloorZ(floorZ, layer) {
     if (layer === -1) return 'normal'; // 全階表示
-    if (zMax < layer) return 'dim';    // 下の階層
-    if (zMin > layer + LAYER_DISPLAY_SPAN) return 'hidden'; // 上の階層
+    if (floorZ < layer) return 'dim';    // 下の階層に所属
+    if (floorZ > layer) return 'hidden'; // 上の階層に所属
     return 'normal';
+}
+
+// 互換用: z範囲から所属階（最低点の階）を求めて判定する
+function layerVisibilityForZRange(zMin, zMax, layer) {
+    return layerVisibilityForFloorZ(Math.floor(zMin + 1e-6), layer);
 }
 
 // レールの端点z範囲
 function getRailZRange(rail) {
-    const eps = rail.getEndpointsZ();
-    let zMin = rail.z, zMax = rail.z;
-    eps.forEach(ep => {
-        if (ep.z < zMin) zMin = ep.z;
-        if (ep.z > zMax) zMax = ep.z;
-    });
-    return { zMin, zMax };
+    return rail.getZRange();
+}
+
+// 所属階の基準z。基点（rail.z）ではなく最低点で定義する
+// （2026-12-20決定）。坂レールは低い方の階に所属する。
+function getRailFloorZ(rail) {
+    return rail.getFloorZ();
+}
+
+function getRailFloor(rail) {
+    return getRailFloorZ(rail) + 1; // 地上z=0が1階
 }
 
 function getRailLayerVisibility(rail, layer = activeLayer) {
-    const { zMin, zMax } = getRailZRange(rail);
-    return layerVisibilityForZRange(zMin, zMax, layer);
+    return layerVisibilityForFloorZ(getRailFloorZ(rail), layer);
+}
+
+// 多階層アイコンを出すべきレールか。通常表示のレールに加え、
+// 上の階表示で dim になっているが表示階まで届く坂レールにも出し、
+// 接続先（下の所属階）が分かるようにする。
+function shouldDrawLayerIcons(rail) {
+    if (activeLayer === -1) return false;
+    const visibility = getRailLayerVisibility(rail);
+    if (visibility === 'hidden') return false;
+    if (visibility === 'dim' && getRailZRange(rail).zMax < activeLayer - 0.01) return false;
+    // 表示階と違う階の端点がある場合のみ実際にアイコンが出る
+    return rail.getEndpointsZ().some(ep => Math.floor(ep.z + 1e-6) !== activeLayer);
 }
 
 // 多階層アイコン: 表示範囲の境界を越える端点に、繋がる先の階を示す
 function drawMultiLayerIcons(rail) {
     if (activeLayer === -1) return;
     rail.getEndpointsZ().forEach(ep => {
+        // 端点の階（floor(z)）が表示階と違う場合に、その階を示す。
+        // 例: 1階所属のニュー坂の上端z=1は1階表示で▲2、
+        // 2階表示では dim の同レールの下端z=0に▼1が出る。
+        const epFloorZ = Math.floor(ep.z + 1e-6);
         let dir = null;
-        if (ep.z > activeLayer + LAYER_DISPLAY_SPAN) dir = 'up';
-        else if (ep.z < activeLayer) dir = 'down';
+        if (epFloorZ > activeLayer) dir = 'up';
+        else if (epFloorZ < activeLayer) dir = 'down';
         if (!dir) return;
-        const floor = Math.floor(ep.z) + 1; // 地上z=0が1階
+        const floor = epFloorZ + 1; // 地上z=0が1階
         const pp = projectPoint(ep.x, ep.y, ep.z);
         drawLayerLinkIcon(pp.x, pp.y, dir, floor);
     });
@@ -183,24 +211,172 @@ function drawLayerLinkIcon(x, y, dir, floor) {
 }
 
 // ========================================
-// 簡易アイソメトリック投影（斜投影・回転なし）
-// 平面座標はそのまま、高さz（層単位）の分だけ
-// 一定ベクトル (PROJ_DX_PER_LAYER, PROJ_DY_PER_LAYER) ずらす。
-// projection3D がOFFのときは恒等変換。
+// 真120°アイソメトリック投影（試作）
+// 手順: 平面座標をZ軸まわりに isoRotationStep*45° 回転し、
+//   screenX = (a - b) * cos30°
+//   screenY = -(a + b) * sin30° + z * LAYER_HEIGHT   （+yが画面上方向）
+// で投影する。回転0°では東軸=(+cos30,-sin30)、北軸=(-cos30,-sin30)、
+// 鉛直軸=(0,+1) で、3軸は等長・互いに120°。鉛直の水平ずれは0、
+// 平面の円は短径/長径=1/√3 の楕円になる。
+// projection3D がOFFのときは恒等変換（2D編集表示は従来通り）。
 // ========================================
+function isoRotatePlan(x, y) {
+    const theta = isoRotationStep * Math.PI / 4;
+    const cos = Math.cos(theta), sin = Math.sin(theta);
+    return { a: x * cos - y * sin, b: x * sin + y * cos };
+}
+
 function projectPoint(x, y, z) {
-    if (!projection3D || !z) return { x, y };
-    return { x: x + z * PROJ_DX_PER_LAYER, y: y + z * PROJ_DY_PER_LAYER };
+    if (!projection3D) return { x, y };
+    const { a, b } = isoRotatePlan(x, y);
+    return {
+        x: (a - b) * ISO_COS30,
+        y: -(a + b) * ISO_SIN30 + (z || 0) * LAYER_HEIGHT
+    };
+}
+
+// ========================================
+// 表示中心の保持（回転中心・2D/アイソメ切替時の中心合わせ）
+// 「表示されている図の中心」は、画面中心に表示されている
+// 地上（z=0）のワールド位置として定義する。回転はその位置を
+// 通る鉛直軸まわりで行い、回転後もその位置が画面中心に留まる。
+// 2D/アイソメ切替でも同じ位置を画面中心に合わせる。
+// ズーム倍率（scale）は回転・切替では変更しない。
+// ========================================
+
+// 画面中心に対応する投影座標（drawAllの変換の逆算）
+// 投影点 (x,y) の画面位置は
+//   X = canvasOffsetX + scale*x, Y = canvH - canvasOffsetY - scale*y
+// なので、画面中心 (canvW/2, canvH/2) に対応する投影座標は以下になる。
+function viewCenterProjected() {
+    return {
+        x: (canvW / 2 - canvasOffsetX) / scale,
+        y: (canvH / 2 - canvasOffsetY) / scale
+    };
+}
+
+// 投影座標を地上（z=0）のワールド位置へ逆投影する
+function unprojectGround(px, py) {
+    if (!projection3D) return { x: px, y: py };
+    // px = (a - b) * cos30, py = -(a + b) * sin30 (z=0)
+    const diff = px / ISO_COS30;   // a - b
+    const sum = -py / ISO_SIN30;   // a + b
+    const a = (sum + diff) / 2;
+    const b = (sum - diff) / 2;
+    // isoRotatePlan の逆回転
+    const theta = isoRotationStep * Math.PI / 4;
+    const cos = Math.cos(theta), sin = Math.sin(theta);
+    return { x: a * cos + b * sin, y: -a * sin + b * cos };
+}
+
+// 現在画面中心に表示されている地上のワールド位置
+function viewCenterWorldGround() {
+    const c = viewCenterProjected();
+    return unprojectGround(c.x, c.y);
+}
+
+// 指定した地上ワールド位置が画面中心に来るようオフセットを設定する
+// （現在の表示モード・回転ステップで投影して合わせる）
+function centerViewOnWorldGround(w) {
+    const p = projectPoint(w.x, w.y, 0);
+    canvasOffsetX = canvW / 2 - scale * p.x;
+    canvasOffsetY = canvH / 2 - scale * p.y;
+}
+
+// アイソメ図を45°刻みで回転する。回転中心は表示中の図の中心で、
+// 回転後も同じワールド位置が画面中心に留まる。
+function rotateIsoView(deltaSteps) {
+    if (!projection3D) return;
+    const center = viewCenterWorldGround();
+    isoRotationStep = ((isoRotationStep + deltaSteps) % 8 + 8) % 8;
+    centerViewOnWorldGround(center);
+}
+
+// 2D図とアイソメ図を切り替える。切替前後で表示中心の
+// ワールド位置（地上）が画面中心に保たれる。
+function setProjection3D(on) {
+    if (projection3D === on) return;
+    const center = viewCenterWorldGround();
+    projection3D = on;
+    centerViewOnWorldGround(center);
+}
+
+// アイソメ描画順キー（小さいほど奥＝先に描く）
+// 視線方向への射影に比例する量で、奥・低いものから手前・高いものへ描く。
+// 点のキーは平面位置の奥行き (a+b) に高さ z*LAYER_HEIGHT を加えたもの。
+function isoPointDepth(x, y, z) {
+    const { a, b } = isoRotatePlan(x, y);
+    return (a + b) + (z || 0) * LAYER_HEIGHT;
+}
+
+// レール全体の代表キーは中心線の平均（中心線が取れないレールは端点の平均）。
+// ただし実際のアイソメ描画ではレール全体を1つのキーで代表させず、
+// 中心線を短い区間に分割し、区間ごとの局所深度で橋脚の面区間と混ぜてソートする
+// （buildIsoDrawItems 参照）。代表キーは仮表示・アイコン等の用途に残す。
+function isoDepthKey(rail) {
+    const lines = getCenterlines(rail);
+    const pts = lines.length > 0 ? lines.flat() : rail.getEndpointsZ();
+    if (!pts || pts.length === 0) return 0;
+    let sum = 0;
+    pts.forEach(pt => {
+        sum += isoPointDepth(pt.x, pt.y, pt.z);
+    });
+    return sum / pts.length;
 }
 
 function isSlopeRail(rail) {
     return rail.railType === 'slopeStr' || rail.railType === 'slopeCurve';
 }
 
+// 坂レールの側面形状（トランジション曲線、2026-12-20決定）
+// 実物は導入部が水平で、滑らかに勾配へ移り、上端でも水平に接する。
+// 中心線zは両端のトランジション区間で勾配が0から一定勾配へ
+// 滑らかに立ち上がり（smoothstep型）、中間は一定勾配区間とする。
+// トランジション長は定数で調整可能:
+// - 坂曲線: 橋脚部分＋α（SUPPORT_SECTION_LENGTH + SLOPE_CURVE_TRANSITION_ALPHA）
+// - ニュー坂: 橋脚区間長さの約2倍（SUPPORT_SECTION_LENGTH * NEW_SLOPE_TRANSITION_FACTOR）
+const SUPPORT_SECTION_LENGTH = 15;      // 橋脚部分の縦方向長さ（ワールド単位、概算）
+const SLOPE_CURVE_TRANSITION_ALPHA = 5; // 坂曲線の「＋α」
+const NEW_SLOPE_TRANSITION_FACTOR = 2;  // ニュー坂は橋脚区間長さの約2倍
+
+// トランジション区間の割合 a（全長のうち片端分、0<a<=0.5）
+function slopeTransitionRatio(rail) {
+    let arcLength, transitionLength;
+    if (rail.railType === 'slopeCurve') {
+        arcLength = rail.radius * rail.turnAngle * Math.PI / 180;
+        transitionLength = SUPPORT_SECTION_LENGTH + SLOPE_CURVE_TRANSITION_ALPHA;
+    } else if (rail.railType === 'slopeStr') {
+        arcLength = rail.length;
+        transitionLength = SUPPORT_SECTION_LENGTH * NEW_SLOPE_TRANSITION_FACTOR;
+    } else {
+        return 0;
+    }
+    return Math.min(0.5, transitionLength / arcLength);
+}
+
+// 坂の側面プロファイル f(t): t=0で0、t=1で1、両端で水平接線（f'=0）、
+// 単調増加。中間区間の勾配 g=1/(1-a) で全高差をまかなう。
+function slopeProfile(rail, t) {
+    const a = slopeTransitionRatio(rail);
+    if (a <= 0) return t;
+    const g = 1 / (1 - a);
+    if (t < a) {
+        const u = t / a;
+        // 勾配が g*smoothstep(u) で立ち上がる区間の積分
+        return g * a * (u * u * u - 0.5 * u * u * u * u);
+    }
+    if (t > 1 - a) {
+        const u = (1 - t) / a;
+        return 1 - g * a * (u * u * u - 0.5 * u * u * u * u);
+    }
+    return g * a / 2 + g * (t - a);
+}
+
 // 中心線抽出（derived層への布石）
-// 直線系・曲線系レールの中心線ポリライン [{x, y, z}, ...] を返す。
-// zは両端点zの線形補間（坂曲線では角度比例と等価）。
-// 対象外のレール（複合レール等）は null を返す。
+// 単純レール（直線系・曲線系・Slide）の中心線ポリライン
+// [{x, y, z}, ...] を返す。zは坂レールではトランジション曲線
+// （slopeProfile）、それ以外は両端点zの線形補間。
+// 複合レール等は null を返す（集約は getCenterlines 側で行う）。
 function getCenterline(rail, segments) {
     const eps = rail.getEndpointsZ();
     if (eps.length < 2) return null;
@@ -210,10 +386,10 @@ function getCenterline(rail, segments) {
     const toWorld = (lx, ly, t) => ({
         x: rail.x + lx * cos - ly * sin,
         y: rail.y + lx * sin + ly * cos,
-        z: z0 + (z1 - z0) * t
+        z: z0 + (z1 - z0) * (isSlopeRail(rail) ? slopeProfile(rail, t) : t)
     });
     if (rail instanceof Curve) { // SlopeCurveRail を含む
-        const n = segments || Math.max(4, Math.round(rail.turnAngle / 5));
+        const n = segments || Math.max(4, Math.round(rail.turnAngle / (isSlopeRail(rail) ? 2.5 : 5)));
         const turnRad = rail.turnAngle * Math.PI / 180;
         const pts = [];
         for (let i = 0; i <= n; i++) {
@@ -232,8 +408,23 @@ function getCenterline(rail, segments) {
         }
         return pts;
     }
+    if (rail instanceof Slide) {
+        // 2D描画と同じ3次ベジェ: 制御点 (0,0) (0,L/2) (slide,L/2) (slide,L)
+        const n = segments || 24;
+        const p0 = { x: 0, y: 0 };
+        const p1 = { x: 0, y: rail.length * 0.5 };
+        const p2 = { x: rail.slide, y: rail.length * 0.5 };
+        const p3 = { x: rail.slide, y: rail.length };
+        const pts = [];
+        for (let i = 0; i <= n; i++) {
+            const t = i / n;
+            const bp = cubicBezierPoint(t, p0, p1, p2, p3);
+            pts.push(toWorld(bp.x, bp.y, t));
+        }
+        return pts;
+    }
     if (rail instanceof StraightRail) { // SlopeStraightRail を含む
-        const n = segments || (isSlopeRail(rail) ? 16 : 1);
+        const n = segments || (isSlopeRail(rail) ? 32 : 1);
         const pts = [];
         for (let i = 0; i <= n; i++) {
             const t = i / n;
@@ -242,6 +433,103 @@ function getCenterline(rail, segments) {
         return pts;
     }
     return null;
+}
+
+// 案Bの中心線インターフェース: レールが提供する走行線の
+// 中心線ポリラインの配列を返す。
+// 単純レール（直線・曲線・坂・坂曲線・Slide）は1本。
+// 複合レール（ポイント類・複線・特殊）は構成部品のうち
+// isTrack が false でないものの中心線を再帰的に集約する。
+// 構造材（isTrack=false）は含めず、getStructureCenterlines で別に返す。
+// 構成部品は親レールの z を引き継いでいないため、集約時に
+// 親子間の z 差分を加算して高さを合わせる。
+// 中心線を持たないレール（長さ0の旗・ジョイント等）は空配列となり、
+// アイソメでは仮表示になる。
+function collectCenterlines(rail, wantTrack, zOffset) {
+    if (rail instanceof ComplexRail) {
+        rail._sync();
+        const lines = [];
+        rail.components.forEach(c => {
+            const isTrack = c.isTrack !== false;
+            // 構造材の集約では、走行線の子孫は対象にしない。
+            // 走行線の集約では、構造材の子孫は対象にしない。
+            // （現行の構成部品は単純レールのみだが、入れ子でも破綻しない）
+            if (c instanceof ComplexRail) {
+                // 構造材と明示された複合部品は丸ごと構造材として扱う
+                if (isTrack || !wantTrack) {
+                    lines.push(...collectCenterlines(
+                        c, wantTrack, zOffset + (rail.z || 0) - (c.z || 0)));
+                }
+            } else if (isTrack === wantTrack) {
+                lines.push(...collectCenterlines(
+                    c, wantTrack, zOffset + (rail.z || 0) - (c.z || 0)));
+            }
+        });
+        return lines;
+    }
+    // 単純レール自体は走行線（isTrack=false と明示された場合のみ構造材）
+    if ((rail.isTrack !== false) !== wantTrack) return [];
+    const pts = getCenterline(rail);
+    if (!pts) return [];
+    if (zOffset) pts.forEach(pt => { pt.z += zOffset; });
+    return [pts];
+}
+
+function getCenterlines(rail) {
+    return collectCenterlines(rail, true, 0);
+}
+
+// 構造材（十字ポイントの非走行カーブ、Uターンの非レール部品）の
+// 中心線。アイソメでは走行線より下に板状に描く。
+function getStructureCenterlines(rail) {
+    return collectCenterlines(rail, false, 0);
+}
+
+function isIsoDrawableRail(rail) {
+    return getCenterlines(rail).length > 0;
+}
+
+// アイソメ描画の区間分割: レール全体を中心線平均の単一深度キーで
+// 代表させると、螺旋のように上下が重なるレイアウトで局所的な前後関係と
+// 食い違い、ジョイントを支える手前柱がレールの奥に隠れてしまう。
+// そのため中心線を短い区間に分割し、各区間の中点の局所深度
+// （平面位置＋高さ）で橋脚の面区間と混ぜてソートする。
+const ISO_RAIL_PIECE_MAX_LENGTH = 4; // 区間の最大平面長（ワールド単位）
+// 区間境界の継ぎ目（太線の端の刻み）を消すため、内部の区間端を
+// 進行方向へ少しだけ重ねる。半透明（dim）時は重なりが濃く見えるため
+// 重ねない（呼び出し側で overlap=0 にする）。
+const ISO_RAIL_PIECE_OVERLAP = 1.2;
+
+function subdivideCenterline(pts, overlap = ISO_RAIL_PIECE_OVERLAP) {
+    const pieces = [];
+    for (let i = 0; i + 1 < pts.length; i++) {
+        const p0 = pts[i], p1 = pts[i + 1];
+        const len = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+        const n = Math.max(1, Math.ceil(len / ISO_RAIL_PIECE_MAX_LENGTH));
+        for (let j = 0; j < n; j++) {
+            const t0 = j / n, t1 = (j + 1) / n;
+            const a = { x: p0.x + (p1.x - p0.x) * t0,
+                        y: p0.y + (p1.y - p0.y) * t0,
+                        z: p0.z + (p1.z - p0.z) * t0 };
+            const b = { x: p0.x + (p1.x - p0.x) * t1,
+                        y: p0.y + (p1.y - p0.y) * t1,
+                        z: p0.z + (p1.z - p0.z) * t1 };
+            const depth = isoPointDepth((a.x + b.x) / 2, (a.y + b.y) / 2,
+                                        (a.z + b.z) / 2);
+            if (overlap > 0 && len > 0) {
+                const ux = (p1.x - p0.x) / len, uy = (p1.y - p0.y) / len;
+                const uz = (p1.z - p0.z) / len;
+                if (i > 0 || j > 0) {
+                    a.x -= ux * overlap; a.y -= uy * overlap; a.z -= uz * overlap;
+                }
+                if (i + 1 < pts.length - 1 || j + 1 < n) {
+                    b.x += ux * overlap; b.y += uy * overlap; b.z += uz * overlap;
+                }
+            }
+            pieces.push({ pts: [a, b], depth });
+        }
+    }
+    return pieces;
 }
 
 // 中心線ポリラインを投影して太線で描く
@@ -271,7 +559,7 @@ function strokeProjectedCenterline(pts, width, color, offset = 0) {
     ctx.restore();
 }
 
-// 坂レールを中心線投影で描く（既存の4層描画に近い見た目）
+// 坂レールを中心線投影で描く（旧斜投影経路。現在は drawRailIso に統合済みで未使用）
 function drawSlopeRailProjected(rail) {
     const pts = getCenterline(rail);
     if (!pts) { rail.draw(); return; }
@@ -293,60 +581,1089 @@ function drawSlopeRailProjected(rail) {
     }
 }
 
-// 橋脚の見た目描画（設置可否判定は対象外）
-// 候補位置: z>0 の端点と、中心線が取れるレールの中間点。
-// 地上点 (x, y) から投影点まで、投影ベクトル方向に柱を描く。
-function drawPiers(rail) {
-    if (!projection3D) return;
-    const candidates = [];
-    rail.getEndpointsZ().forEach(ep => {
-        if (ep.z > 0) candidates.push({ x: ep.x, y: ep.y, z: ep.z });
+// 橋脚（見た目描画のみ、設置可否判定は対象外）
+// 配置はジョイント部（z>0 の端点）のみにし、カーブ途中など中心線中間点には置かない。
+// 高さ構成は「ブロック橋脚（1層=66mm）×整数段＋ミニ橋脚（1/4層）×0〜3段」
+// として扱う。1/4が4つそろう部分は分割線なしのブロック橋脚として表示し、
+// 1/4刻みの区切り線はミニ橋脚部分にのみ入る（ブロック橋脚同士・
+// ブロックとミニの境目である整数層の位置には境目の線を入れる）。
+// 坂曲線の上端ジョイントでは、上部側に付いたミニ橋脚相当の付属部が
+// 1/4層分の空間を占めるため、橋脚は1/4層分低く止め、付属部は
+// レール側構造として坂曲線の色で描く。
+//
+// 形状は PIER_SHAPE で切り替える。既定（'gate'）では、
+// ブロック橋脚（1層）と坂曲線付属部を柱2本＋上部（梁・受け面）の
+// ゲート型（ピラー表示）とする。ブロック橋脚は1段ごとに、
+// その段を8分割した一番上（1/8層）を直方体（梁・受け面）とし、
+// それより下はピラー表示とする（松岡さん指示。これが完成形）。
+// ミニ橋脚（1/4層）だけは直方体一つで表示する（松岡さん指示。
+// その分だけ開口部は塞がる）。全パーツ直方体一つ（'block'）は
+// 比較用に残すのみ。区間分割による局所深度ソートはどの形状でも
+// 共通に使える。
+const PIER_SHAPE = 'gate';      // 'gate'=柱2本＋上部 / 'block'=直方体一つ（比較用）
+const PIER_HALF_SPAN = 11;      // ゲート型: 柱中心の横方向オフセット
+const PIER_COLUMN_WIDTH = 6;    // ゲート型: 柱の太さ（横方向）
+const PIER_LEG_HALF_WIDTH = 3;  // ゲート型: 柱の横方向半幅（内端は中心±8、開口幅16）
+const PIER_LEG_HALF_DEPTH = 5;  // ゲート型: 柱の縦方向（進行方向）半奥行き
+const PIER_LEG_OVERLAP_DISTANCE = PIER_COLUMN_WIDTH; // 複線橋脚: 柱中心同士がこの距離未満なら重なるとみなす
+const PIER_LEG_OVERLAP_TOP_TOLERANCE = 0.25; // 複線橋脚: 支持上端の高さ差がこの範囲内なら同じ高さの支持とみなす
+const PIER_LEG_OVERLAP_DIR_DOT = 0.9; // 複線橋脚: 進行方向がほぼ平行（|内積|がこの値超）の場合のみ柱省略の対象
+const PIER_BEAM_HEIGHT_BLOCK = 0.125; // ゲート型: ブロック橋脚1段を8分割した最上部（梁・受け面）の高さ（層）
+const PIER_BEAM_HEIGHT_MINI = 0.10;  // ゲート型: 付属部の上部の高さ（層）
+const PIER_BLOCK_HALF_WIDTH = 14; // 直方体: 横方向（レール直交方向）の半幅
+                                  // （柱中心±11＋柱太さ6の外端±14に合わせる）
+const PIER_BLOCK_HALF_DEPTH = 5;  // 直方体: 縦方向（進行方向）の半奥行き
+                                  // （平面図の付属部ブロック縦10に合わせる）
+const PIER_COLOR = '#ffd21f';       // 橋脚の黄色（プラレール橋脚）
+const PIER_COLOR_NEAR = '#ffd21f';  // ゲート型: 手前柱
+const PIER_COLOR_FAR = '#e3a008';   // ゲート型: 奥柱（黄色系の陰影）
+const PIER_EDGE_COLOR = 'rgba(146,96,0,0.75)';
+const PIER_SEGMENT_WEAK_COLOR = 'rgba(146,96,0,0.45)'; // ミニ橋脚同士の区切り（弱）
+const SLOPE_ATTACHMENT_HEIGHT = 0.25; // 坂曲線付属部の高さ（ミニ橋脚1個分）
+// 支持部の梁（上部材）はレールの直下にある構造であり、レールに
+// 覆われる中央部（レール幅14の範囲）が支えるレールの太線描画を
+// 覆ってはならない。ただし梁の面全体を大きく奥へ寄せると、同じ
+// 支持部の奥柱・下段部品より先に描かれてしまい、それらが梁の
+// 上面・側面に重なって切り欠き状の段差に見える（2026-12-20報告）。
+// そこで上面と進行方向の端面はレール幅の中央部と両脇に分割し、
+// 中央部だけを小さく奥へ寄せてレールの下に入れ、両脇と横方向の
+// 側面は自然な局所深度で描く。柱（脚部）も寄せない
+// （手前柱はレールの手前、奥柱は奥という従来の前後関係を維持する）。
+const SUPPORT_RAIL_COVER_HALF_WIDTH = 7; // レール幅14の半分
+const SUPPORT_RAIL_COVER_DEPTH_BIAS = 8; // 中央部のみの小さな深度寄せ
+const SLOPE_ATTACHMENT_EDGE_COLOR = 'rgba(0,32,80,0.85)';
+
+// 全レールのジョイント端点から橋脚を収集する。
+// 同一位置・同一高さのジョイント（接続された端点同士）は1基にまとめる。
+// 坂曲線の上端が集まるジョイントでは、付属部が占める1/4層分だけ
+// 橋脚の上端（topZ）を下げ、付属部の描画情報（attachmentAlpha /
+// attachmentColor）を1基分だけ保持する。接続先レールの端点が同じ
+// ジョイントに集まっても、橋脚・付属部が二重にならない。
+// 配置の向きは、そのジョイントに集まる端点の進行方向の平均に直交させる
+// （カーブ接続で方向が変わる場合も両レールに対して対称に近づく）。
+// 階層表示で hidden のレールの端点は対象外とし、alpha は最も濃いものに合わせる。
+function collectPiers(railList) {
+    const byKey = new Map();
+    railList.forEach(rail => {
+        if (rail.skipDraw) return;
+        const visibility = getRailLayerVisibility(rail);
+        if (visibility === 'hidden') return;
+        const alpha = visibility === 'dim' ? LAYER_DIM_ALPHA : 1.0;
+        const eps = rail.getEndpointsZ();
+        eps.forEach((ep, epIndex) => {
+            if (!(ep.z > 0)) return; // 地上（z=0）には描かない
+            const key = Math.round(ep.x * 2) / 2 + ',' +
+                        Math.round(ep.y * 2) / 2 + ',' +
+                        Math.round(ep.z * 100) / 100;
+            // 坂曲線の上端では付属部が1/4層分を占めるので、
+            // 橋脚パーツはその分だけ不要（上端を下げる）
+            const isSlopeUpper = rail.railType === 'slopeCurve' &&
+                typeof rail.getUpperEndpointIndex === 'function' &&
+                epIndex === rail.getUpperEndpointIndex();
+            const candidateTopZ = ep.z - (isSlopeUpper ? SLOPE_ATTACHMENT_HEIGHT : 0);
+            // 端点角度から進行方向ベクトル（符号は凹凸で反転しうる）
+            const a = (ep.angle || 0) * Math.PI / 180;
+            let dx = -Math.sin(a), dy = Math.cos(a);
+            let pier = byKey.get(key);
+            if (!pier) {
+                pier = { x: ep.x, y: ep.y, z: ep.z, topZ: candidateTopZ,
+                         dirX: 0, dirY: 0, alpha: 0,
+                         attachmentAlpha: 0, attachmentColor: null };
+                byKey.set(key, pier);
+            } else if (dx * pier.dirX + dy * pier.dirY < 0) {
+                dx = -dx; dy = -dy; // 平均化のため向きを揃える
+            }
+            // 付属部のあるジョイントでは最も低い上端に合わせる
+            // （接続先レール側で橋脚を継ぎ足さない）
+            if (candidateTopZ < pier.topZ) pier.topZ = candidateTopZ;
+            if (isSlopeUpper && alpha > pier.attachmentAlpha) {
+                pier.attachmentAlpha = alpha;
+                pier.attachmentColor = rail.color;
+            }
+            pier.dirX += dx;
+            pier.dirY += dy;
+            if (alpha > pier.alpha) pier.alpha = alpha;
+        });
     });
-    const pts = getCenterline(rail);
-    if (pts && pts.length >= 2) {
-        const mid = pts[Math.floor(pts.length / 2)];
-        if (mid.z > 0) candidates.push(mid);
+    const piers = [...byKey.values()];
+    piers.forEach(pier => {
+        const len = Math.hypot(pier.dirX, pier.dirY) || 1;
+        pier.dirX /= len;
+        pier.dirY /= len;
+    });
+    return piers;
+}
+
+// 橋脚の描画順について:
+// 橋脚は上段ジョイントの付属物ではなく、下段（地上側）の空間に
+// 自動配置される部品として扱う。平面位置は足元の位置で決まる。
+// ただし全体を足元（z=0）の深度キー1つで代表させると、高い橋脚では
+// 支えるレール（深度に高さ分を含む）より常に奥と判定され、手前側が
+// レールの奥に隠れて不自然になる。逆に上端の高さで代表させると、
+// 奥の橋脚が手前の下段レールより後に描かれて不自然に見える。
+// そこで橋脚も高さ方向に区間分割し、各区間の中点高さで深度を決めて
+// レール区間と混ぜてソートする。直方体では面ごとに（面中心の平面位置＋
+// 区間中点高さ）で深度を決めるため、支えるレールに対して手前側の面は
+// 手前に、奥側は奥に描かれ、下段の手前を通るレールに対しても
+// 区間ごとに前後が判定される。ゲート型でも柱ごとに同じ方式を使う。
+
+// 橋脚1基の代表キー（足元中心。個別描画では面／柱ごとのキーを使う）
+function pierDepthKey(pier) {
+    return isoPointDepth(pier.x, pier.y, 0);
+}
+
+// 区切り線を入れる高さかどうか。橋脚上端 topZ に対し、
+// 整数層の位置（ブロック橋脚同士・ブロックとミニの境目）と、
+// ミニ橋脚部分（最上段の整数層より上）の1/4刻みにのみ線を入れる。
+// ブロック橋脚の内部（1/4が4つそろう部分）には線を入れない。
+function isSupportSegmentBoundary(z, topZ) {
+    if (!(z > 1e-9) || !(z < topZ - 1e-9)) return false;
+    if (Math.abs(z - Math.round(z)) < 1e-9) return true;
+    return Math.abs(z * 4 - Math.round(z * 4)) < 1e-9 &&
+           z > Math.floor(topZ + 1e-9) + 1e-9;
+}
+
+// 支持部1区間（下端 baseZ から上端 supportTopZ まで）を
+// ブロック橋脚＋ミニ橋脚のパーツ列に分解する。
+// 積み順は実物に合わせ、下からブロック橋脚（1層）を整数段積み、
+// その上にミニ橋脚（1/4層）で調整する。ミニは最大3段で、
+// 坂曲線付属物の直下に来る調整分になる。区間の下端が坂曲線の
+// 直上（付属部の上）の場合も、まずブロック橋脚が入る。
+function supportSegmentParts(baseZ, supportTopZ, alpha, overallTopZ) {
+    const parts = [];
+    const length = supportTopZ - baseZ;
+    if (!(length > 1e-9)) return parts;
+    const blockCount = Math.floor(length + 1e-9);
+    let z = baseZ;
+    for (let i = 0; i < blockCount; i++) {
+        parts.push({ kind: 'pier', partType: 'block',
+                     baseZ: z, topZ: z + 1, alpha,
+                     color: PIER_COLOR, edgeColor: PIER_EDGE_COLOR,
+                     overallTopZ, pierTopZ: supportTopZ, beam: false });
+        z += 1;
     }
-    if (candidates.length === 0) return;
+    while (z < supportTopZ - 1e-9) {
+        const topZ = Math.min(supportTopZ, z + 0.25);
+        parts.push({ kind: 'pier', partType: 'mini',
+                     baseZ: z, topZ, alpha,
+                     color: PIER_COLOR, edgeColor: PIER_EDGE_COLOR,
+                     overallTopZ, pierTopZ: supportTopZ, beam: false });
+        z = topZ;
+    }
+    return parts;
+}
+
+// パーツ列に境目線の有無・強弱を付ける。境目はパーツ上端にのみ入れ、
+// ミニ橋脚同士の境目だけ弱くする。ブロック橋脚の内部には線を入れない。
+function markSupportPartBoundaries(parts, overallTopZ) {
+    parts.forEach((part, i) => {
+        const next = parts[i + 1];
+        part.boundaryTop = part.topZ < overallTopZ - 1e-9;
+        part.boundaryStrong = !(part.partType === 'mini' &&
+                                next && next.partType === 'mini');
+    });
+    return parts;
+}
+
+// 橋脚1基（ジョイント1つ分）を高さ構成のパーツ列に分解する。
+// 地上からブロック橋脚を整数段、その上にミニ橋脚を0〜3段積み、
+// 坂曲線付属部があれば最上部に1パーツ加える。ブロック橋脚は
+// 1段ごとに上部直方体（梁・受け面）を持ち（描画側で付ける）、
+// 付属部のないジョイントでは最上段のパーツにも梁を持たせる。
+// topZ<=0 の場合は橋脚パーツ不要で付属部のみ（付属部が地上まで届く）。
+function pierSupportParts(pier) {
+    if (pier.stackParts) return pier.stackParts;
+    const overallTopZ = pier.attachmentAlpha > 0 ? pier.z : pier.topZ;
+    const parts = supportSegmentParts(0, Math.max(pier.topZ, 0),
+                                      pier.alpha, overallTopZ);
+    if (pier.attachmentAlpha > 0) {
+        parts.push({ kind: 'attachment', partType: 'attachment',
+                     baseZ: pier.topZ, topZ: pier.z,
+                     alpha: pier.attachmentAlpha,
+                     color: pier.attachmentColor,
+                     edgeColor: SLOPE_ATTACHMENT_EDGE_COLOR, overallTopZ,
+                     pierTopZ: pier.topZ, beam: true });
+    } else if (parts.length > 0) {
+        parts[parts.length - 1].beam = true;
+    }
+    return markSupportPartBoundaries(parts, overallTopZ);
+}
+
+// 色の陰影: factor<1 は黒へ、factor>1 は白へ寄せる。
+// #rgb / #rrggbb と一部の色名に対応し、解釈できない色はそのまま返す。
+const SHADE_NAMED_COLORS = {
+    deepskyblue: '#00bfff', dodgerblue: '#1e90ff', yellow: '#ffff00'
+};
+function shadeColor(color, factor) {
+    let hex = SHADE_NAMED_COLORS[color] || color;
+    if (typeof hex !== 'string') return color;
+    let m = hex.match(/^#([0-9a-f]{3})$/i);
+    if (m) hex = '#' + m[1].split('').map(c => c + c).join('');
+    m = hex.match(/^#([0-9a-f]{6})$/i);
+    if (!m) return color;
+    const n = parseInt(m[1], 16);
+    const adjust = v => {
+        const out = factor < 1 ? v * factor : v + (255 - v) * (factor - 1);
+        return Math.max(0, Math.min(255, Math.round(out)));
+    };
+    const r = adjust((n >> 16) & 255), g = adjust((n >> 8) & 255), b = adjust(n & 255);
+    return 'rgb(' + r + ',' + g + ',' + b + ')';
+}
+
+// 直方体の面を描画アイテムに展開する。
+// パーツを高さ方向に最大1/8層の区間へ分割し（深度ソート用。区間境界に
+// 線は引かない）、各区間の見える側面（法線が視線側を向く面）を
+// 面中心の局所深度を持つアイテムにする。最上部のパーツには上面も加える。
+// 側面の陰影は法線と視線方向の内積で決め、上面は明るくする。
+function supportCuboidFaceItems(pier, part, box) {
+    const items = [];
+    // box 省略時はパーツ全体を占める直方体（'block' 形状）。
+    // ゲート型では柱・上部ごとに box を指定して呼び出す。
+    box = box || { u: 0, halfW: PIER_BLOCK_HALF_WIDTH,
+                   halfD: PIER_BLOCK_HALF_DEPTH,
+                   baseZ: part.baseZ, topZ: part.topZ, topFace: true };
+    // 進行方向 dir と、それに直交する横方向 p
+    const px = pier.dirY, py = -pier.dirX;
+    const W = box.halfW, D = box.halfD;
+    const corner = (u, v, z) => projectPoint(
+        pier.x + px * (box.u + u) + pier.dirX * v,
+        pier.y + py * (box.u + u) + pier.dirY * v, z);
+    // 深度の勾配方向（isoPointDepth が増える向き＝視線の手前側）
+    const theta = isoRotationStep * Math.PI / 4;
+    const gx = Math.cos(theta) + Math.sin(theta);
+    const gy = Math.cos(theta) - Math.sin(theta);
+    const faces = [
+        { nu: 1, nv: 0, offset: W, corners: [[W, -D], [W, D]] },
+        { nu: -1, nv: 0, offset: W, corners: [[-W, D], [-W, -D]] },
+        { nu: 0, nv: 1, offset: D, corners: [[W, D], [-W, D]] },
+        { nu: 0, nv: -1, offset: D, corners: [[-W, -D], [W, -D]] }
+    ].map(face => {
+        const nx = px * face.nu + pier.dirX * face.nv;
+        const ny = py * face.nu + pier.dirY * face.nv;
+        const dot = (nx * gx + ny * gy) / Math.SQRT2; // -1〜1
+        return Object.assign(face, { nx, ny, dot });
+    }).filter(face => face.dot > 1e-9); // 見える面のみ
+    const sliceMax = 0.125;
+    // レール直下の梁・ミニ橋脚では、進行方向の端面をレール幅の
+    // 中央部と両脇に分ける。中央部だけ深度を小さく寄せてレールの
+    // 下に入れ、両脇は自然な深度で描く（面全体を寄せると奥柱や
+    // 下段部品が梁側面に重なって切り欠き状に見えるため）。
+    const faceSegments = face => {
+        const cover = box.railCoverHalfW;
+        if (!cover || face.nv === 0 || W <= cover) {
+            return [{ u1: -W, u2: W, depthBias: 0 }];
+        }
+        return [
+            { u1: -W, u2: -cover, depthBias: 0 },
+            { u1: -cover, u2: cover,
+              depthBias: SUPPORT_RAIL_COVER_DEPTH_BIAS },
+            { u1: cover, u2: W, depthBias: 0 }
+        ];
+    };
+    let baseZ = box.baseZ;
+    while (baseZ < box.topZ - 1e-9) {
+        const topZ = Math.min(box.topZ,
+            (Math.floor(baseZ / sliceMax + 1e-9) + 1) * sliceMax);
+        faces.forEach(face => {
+          faceSegments(face).forEach(segment => {
+            const segCenterU = (segment.u1 + segment.u2) / 2;
+            const cx = pier.x + px * (box.u + segCenterU) +
+                       face.nx * face.offset;
+            const cy = pier.y + py * (box.u + segCenterU) +
+                       face.ny * face.offset;
+            // 端面の分割区間の隅（元の隅の並び順を保つ）
+            const segCorners = face.nv === 0
+                ? face.corners
+                : (face.nv > 0
+                    ? [[segment.u2, D], [segment.u1, D]]
+                    : [[segment.u1, -D], [segment.u2, -D]]);
+            items.push({
+                depth: isoPointDepth(cx, cy, (baseZ + topZ) / 2) -
+                       segment.depthBias,
+                rank: 0, kind: 'supportFace',
+                face: {
+                    kind: part.kind, partType: part.partType,
+                    boxU: box.u, boxHalfW: W, boxHalfD: D, pierX: pier.x, pierY: pier.y,
+                    baseZ, topZ,
+                    partBaseZ: part.baseZ, partTopZ: part.topZ,
+                    overallTopZ: part.overallTopZ,
+                    alpha: part.alpha,
+                    color: shadeColor(part.color, 0.70 + 0.30 * face.dot),
+                    edgeColor: part.edgeColor,
+                    isTopFace: false,
+                    // パーツ上端の境目線（最上部では上面の縁で示す）。
+                    // パーツ列で明示された場合はそれに従い、
+                    // ブロック橋脚の内部に線を入れない。
+                    boundaryTop: part.boundaryTop !== undefined
+                        ? (topZ >= part.topZ - 1e-9 && part.boundaryTop)
+                        : ((topZ >= part.topZ - 1e-9 &&
+                            part.topZ < part.overallTopZ - 1e-9) ||
+                           isSupportSegmentBoundary(topZ,
+                               part.pierTopZ !== undefined
+                                   ? part.pierTopZ : part.topZ)),
+                    boundaryStrong: part.boundaryStrong !== undefined
+                        ? part.boundaryStrong
+                        : Math.abs(topZ - Math.round(topZ)) < 1e-9,
+                    groundBottom: baseZ <= 1e-9,
+                    segmentU1: segment.u1, segmentU2: segment.u2,
+                    faceNu: face.nu, faceNv: face.nv,
+                    railCoverCenter: segment.depthBias > 0,
+                    points: [
+                        corner(segCorners[0][0], segCorners[0][1], baseZ),
+                        corner(segCorners[1][0], segCorners[1][1], baseZ),
+                        corner(segCorners[1][0], segCorners[1][1], topZ),
+                        corner(segCorners[0][0], segCorners[0][1], topZ)
+                    ]
+                }
+            });
+          });
+        });
+        baseZ = topZ;
+    }
+    if (box.topFace &&
+        (part.topZ >= part.overallTopZ - 1e-9 || box.topFaceAlways)) {
+        // 上面（梁の上面）。中間段の梁では box.topFaceHalfW で横幅を
+        // 制限し、上の部品に覆われる部分を描かない（全幅で描くと、
+        // 深度順の関係で手前柱・ミニ橋脚の側面に上面が重なり、
+        // 切り欠き状の段差に見えるため）。
+        // レール直下の最上段では、上面をレール幅の中央部と両脇に
+        // 分け、中央部だけ深度を小さく寄せてレールの下に入れる。
+        // 両脇は自然な深度で描くため、奥柱が上面に重ならない。
+        const TW = box.topFaceHalfW !== undefined ? box.topFaceHalfW : W;
+        // 上面の横方向範囲。複線橋脚では内側柱を省略した側へ
+        // 中間段上面を延ばし、最上段上面は隣の橋脚と重ならない
+        // よう省略柱の中心（複線の中点）で合わせるため、
+        // 非対称な範囲 box.topFaceU1/U2 を指定できる
+        const TU1 = box.topFaceU1 !== undefined ? box.topFaceU1 : -TW;
+        const TU2 = box.topFaceU2 !== undefined ? box.topFaceU2 : TW;
+        const cover = box.railCoverHalfW;
+        const strips = (cover && TU1 < -cover && TU2 > cover)
+            ? [{ u1: TU1, u2: -cover, depthBias: 0 },
+               { u1: -cover, u2: cover,
+                 depthBias: SUPPORT_RAIL_COVER_DEPTH_BIAS },
+               { u1: cover, u2: TU2, depthBias: 0 }]
+            : [{ u1: TU1, u2: TU2, depthBias: 0 }];
+        strips.forEach(strip => {
+            const stripCenterU = (strip.u1 + strip.u2) / 2;
+            items.push({
+                depth: isoPointDepth(pier.x + px * (box.u + stripCenterU),
+                                     pier.y + py * (box.u + stripCenterU),
+                                     part.topZ) - strip.depthBias,
+                rank: 0, kind: 'supportFace',
+                face: {
+                    kind: part.kind, partType: part.partType,
+                    boxU: box.u, boxHalfW: W, boxHalfD: D,
+                    pierX: pier.x, pierY: pier.y,
+                    topFaceHalfW: TW,
+                    topFaceU1: TU1, topFaceU2: TU2,
+                    segmentU1: strip.u1, segmentU2: strip.u2,
+                    railCoverCenter: strip.depthBias > 0,
+                    baseZ: part.topZ, topZ: part.topZ,
+                    partBaseZ: part.baseZ, partTopZ: part.topZ,
+                    overallTopZ: part.overallTopZ,
+                    alpha: part.alpha,
+                    color: shadeColor(part.color, 1.18),
+                    edgeColor: part.edgeColor,
+                    isTopFace: true,
+                    boundaryTop: false, boundaryStrong: false,
+                    groundBottom: false,
+                    points: [corner(strip.u1, -D, part.topZ),
+                             corner(strip.u2, -D, part.topZ),
+                             corner(strip.u2, D, part.topZ),
+                             corner(strip.u1, D, part.topZ)]
+                }
+            });
+        });
+    }
+    return items;
+}
+
+// 直方体の面1つを描く。区間分割の境界には線を引かず、
+// 縦の稜線と、パーツ境目・地面・上面の縁にのみ線を引く。
+function drawSupportFace(face) {
+    if (!projection3D) return;
     ctx.save();
-    candidates.forEach(c => {
-        const top = projectPoint(c.x, c.y, c.z);
-        // 柱本体
-        ctx.strokeStyle = 'rgba(90,90,90,0.85)';
-        ctx.lineWidth = 6;
-        ctx.lineCap = 'butt';
-        ctx.beginPath();
-        ctx.moveTo(c.x, c.y);
-        ctx.lineTo(top.x, top.y);
-        ctx.stroke();
-        // 柱の縁取り
-        ctx.strokeStyle = 'rgba(40,40,40,0.6)';
+    ctx.globalAlpha *= face.alpha;
+    ctx.beginPath();
+    face.points.forEach((p, i) => {
+        if (i === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+    });
+    ctx.closePath();
+    ctx.fillStyle = face.color;
+    ctx.fill();
+    ctx.strokeStyle = face.edgeColor;
+    if (face.isTopFace) {
+        // 上面の縁。レール幅で分割した帯の内部境界（レール端の
+        // 位置）には線を引かない（切り欠き状の線になるため）
         ctx.lineWidth = 1;
+        const TW = face.topFaceHalfW !== undefined
+            ? face.topFaceHalfW : face.boxHalfW;
+        const TU1 = face.topFaceU1 !== undefined ? face.topFaceU1 : -TW;
+        const TU2 = face.topFaceU2 !== undefined ? face.topFaceU2 : TW;
+        const u1 = face.segmentU1 !== undefined ? face.segmentU1 : TU1;
+        const u2 = face.segmentU2 !== undefined ? face.segmentU2 : TU2;
         ctx.beginPath();
-        ctx.moveTo(c.x - 3, c.y);
-        ctx.lineTo(top.x - 3, top.y);
-        ctx.moveTo(c.x + 3, c.y);
-        ctx.lineTo(top.x + 3, top.y);
+        ctx.moveTo(face.points[0].x, face.points[0].y);
+        ctx.lineTo(face.points[1].x, face.points[1].y);
+        ctx.moveTo(face.points[2].x, face.points[2].y);
+        ctx.lineTo(face.points[3].x, face.points[3].y);
+        if (u1 <= TU1 + 1e-9) {
+            ctx.moveTo(face.points[3].x, face.points[3].y);
+            ctx.lineTo(face.points[0].x, face.points[0].y);
+        }
+        if (u2 >= TU2 - 1e-9) {
+            ctx.moveTo(face.points[1].x, face.points[1].y);
+            ctx.lineTo(face.points[2].x, face.points[2].y);
+        }
+        ctx.stroke();
+    } else {
+        // 縦の稜線。端面をレール幅で分割した内部境界には引かない
+        ctx.lineWidth = 1;
+        const isEndFace = face.faceNv !== undefined && face.faceNv !== 0;
+        const edgeU = isEndFace
+            ? (face.faceNv > 0
+                ? [face.segmentU2, face.segmentU1]
+                : [face.segmentU1, face.segmentU2])
+            : [null, null];
+        ctx.beginPath();
+        if (!isEndFace || Math.abs(edgeU[0]) >= face.boxHalfW - 1e-9) {
+            ctx.moveTo(face.points[0].x, face.points[0].y);
+            ctx.lineTo(face.points[3].x, face.points[3].y);
+        }
+        if (!isEndFace || Math.abs(edgeU[1]) >= face.boxHalfW - 1e-9) {
+            ctx.moveTo(face.points[1].x, face.points[1].y);
+            ctx.lineTo(face.points[2].x, face.points[2].y);
+        }
+        ctx.stroke();
+        if (face.boundaryTop) {
+            // パーツ境目: 整数層は強く、ミニ橋脚同士は弱く
+            const isAttachment = face.kind === 'attachment';
+            ctx.strokeStyle = (!isAttachment && !face.boundaryStrong)
+                ? PIER_SEGMENT_WEAK_COLOR : face.edgeColor;
+            ctx.lineWidth = face.boundaryStrong ? 1.5 : 1;
+            ctx.beginPath();
+            ctx.moveTo(face.points[3].x, face.points[3].y);
+            ctx.lineTo(face.points[2].x, face.points[2].y);
+            ctx.stroke();
+        }
+        if (face.groundBottom) {
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(face.points[0].x, face.points[0].y);
+            ctx.lineTo(face.points[1].x, face.points[1].y);
+            ctx.stroke();
+        }
+    }
+    ctx.restore();
+}
+
+// ゲート型パーツ1つ分（柱2本＋上部の梁）の面アイテムを構築する。
+// 対象はブロック橋脚と坂曲線付属部（ミニ橋脚は直方体表示）。
+// 柱は中心±11に横6×縦10。梁は横28×縦10の直方体で、
+// ブロック橋脚では1段ごとに、その段を8分割した一番上
+// （上端から1/8層分）に付ける（松岡さん指示。これが完成形で、
+// 開口部は段ごとに上部直方体で区切られる）。坂曲線付属部では
+// 従来どおり最上部に付ける。梁より下の開口部は横16（内端±8）で、
+// レール幅14の電車が通れる。
+// レール直下の梁は、レールに覆われる中央部だけ深度を小さく寄せ、
+// 支えるレールがその上に描かれるようにする（付属物がレールを
+// 覆わない。面全体を寄せると奥柱が梁に重なって切り欠き状になる）。
+function supportGateFaceItems(pier, part, abovePart) {
+    const items = [];
+    // ブロック橋脚は1段ごとに上部直方体を持つ。付属部は
+    // part.beam（最上部）の場合にのみ梁を持つ。
+    const hasBeam = part.partType === 'block' || part.beam;
+    const beamHeight = hasBeam
+        ? (part.partType === 'block'
+            ? PIER_BEAM_HEIGHT_BLOCK : PIER_BEAM_HEIGHT_MINI)
+        : 0;
+    const legTopZ = part.topZ - beamHeight;
+    if (legTopZ > part.baseZ + 1e-9) {
+        // 複線の下で重なる内側柱は省略する（omitLegUs。外側柱と梁で支える）
+        [PIER_HALF_SPAN, -PIER_HALF_SPAN]
+            .filter(u => !(pier.omitLegUs || []).includes(u))
+            .forEach(u => {
+            supportCuboidFaceItems(pier, part, {
+                u, halfW: PIER_LEG_HALF_WIDTH, halfD: PIER_LEG_HALF_DEPTH,
+                baseZ: part.baseZ, topZ: legTopZ, topFace: false
+            }).forEach(item => items.push(item));
+        });
+    }
+    if (hasBeam) {
+        // 梁上面は最上段では全幅、中間段では上のゲート型パーツの
+        // 開口部（柱内端の間）に露出する中央の帯だけを描く。
+        // 上がミニ橋脚（直方体が全幅を覆う）の場合は描かない。
+        // 全幅で描くと上面ポリゴンが手前柱・ミニ橋脚の側面に
+        // 画面上で重なり、切り欠き状の段差に見える
+        const aboveIsGate = abovePart && abovePart.partType !== 'mini';
+        // 複線橋脚（内側柱省略）では、中間段の梁上面は省略した
+        // 内側柱の中心まで延ばして隣の橋脚の上面とつなげる。
+        // 延ばさないと中央の帯だけが棚状に残り、上面が欠けて
+        // 見える。最上段の梁上面は逆に省略柱の中心で止め、
+        // 隣の橋脚の上面と重なって欠け状に見えるのを防ぐ
+        const omitUs = pier.omitLegUs || [];
+        const exposedHalfW = PIER_HALF_SPAN - PIER_LEG_HALF_WIDTH;
+        const topFaceU1 = abovePart
+            ? (omitUs.includes(-PIER_HALF_SPAN)
+                ? -PIER_HALF_SPAN : -exposedHalfW)
+            : (omitUs.includes(-PIER_HALF_SPAN)
+                ? -PIER_HALF_SPAN : -PIER_BLOCK_HALF_WIDTH);
+        const topFaceU2 = abovePart
+            ? (omitUs.includes(PIER_HALF_SPAN)
+                ? PIER_HALF_SPAN : exposedHalfW)
+            : (omitUs.includes(PIER_HALF_SPAN)
+                ? PIER_HALF_SPAN : PIER_BLOCK_HALF_WIDTH);
+        supportCuboidFaceItems(pier, part, {
+            u: 0, halfW: PIER_BLOCK_HALF_WIDTH, halfD: PIER_BLOCK_HALF_DEPTH,
+            baseZ: legTopZ, topZ: part.topZ, topFace: true,
+            topFaceAlways: !!aboveIsGate,
+            topFaceHalfW: abovePart ? exposedHalfW : undefined,
+            topFaceU1, topFaceU2,
+            // レールに覆われる中央部の扱いは、全体の最上段で
+            // レールを直接受ける梁のみ。中間段（統合柱の付属部を
+            // 含む）の上部直方体は局所深度で前後を決める
+            railCoverHalfW: (part.beam &&
+                             part.topZ >= part.overallTopZ - 1e-9)
+                ? SUPPORT_RAIL_COVER_HALF_WIDTH : 0
+        }).forEach(item => items.push(item));
+    }
+    return items;
+}
+
+// ミニ橋脚（1/4層）1つ分の面アイテムを構築する。
+// ブロック橋脚・付属部と違い、柱2本ではなく直方体一つで表示する
+// （横28×縦10、面の陰影は既存の直方体表現に揃える）。
+// 付属部のないジョイントの最上段（part.beam）では、レールに
+// 覆われる中央部だけ深度を小さく寄せ、レールが直方体の上に
+// 描かれるようにする。それ以外（付属部の直下や積み重ねの途中）
+// では寄せず、局所深度で前後を決める。
+// 段の区切りは境目線で示す（ミニ同士は弱線、ブロック・付属部との
+// 境目は強線。markSupportPartBoundaries の判定に従う）。
+function supportMiniCuboidFaceItems(pier, part) {
+    // 複線では最上段ミニ橋脚の上面も省略柱の中心で止め、
+    // 隣の橋脚の上面と重なって欠け状に見えるのを防ぐ
+    const omitUs = pier.omitLegUs || [];
+    return supportCuboidFaceItems(pier, part, {
+        u: 0, halfW: PIER_BLOCK_HALF_WIDTH, halfD: PIER_BLOCK_HALF_DEPTH,
+        baseZ: part.baseZ, topZ: part.topZ, topFace: true,
+        topFaceU1: omitUs.includes(-PIER_HALF_SPAN)
+            ? -PIER_HALF_SPAN : -PIER_BLOCK_HALF_WIDTH,
+        topFaceU2: omitUs.includes(PIER_HALF_SPAN)
+            ? PIER_HALF_SPAN : PIER_BLOCK_HALF_WIDTH,
+        railCoverHalfW: (part.beam &&
+                         part.topZ >= part.overallTopZ - 1e-9)
+            ? SUPPORT_RAIL_COVER_HALF_WIDTH : 0
+    });
+}
+
+// 橋脚全体: パーツ列（ブロック橋脚→ミニ橋脚→坂曲線付属部→
+// ブロック橋脚…）を下から積み重ねて描く。ブロック橋脚と付属部は
+// ゲート型（ピラー表示）で、ブロック橋脚は1段ごとに上部直方体
+// （8分割の最上部）を持ち、付属部は最上部に梁を持つ。
+// ミニ橋脚は直方体表示。
+function supportGatePierItems(pier) {
+    const items = [];
+    const parts = pierSupportParts(pier);
+    parts.forEach((part, i) => {
+        const partItems = part.partType === 'mini'
+            ? supportMiniCuboidFaceItems(pier, part)
+            : supportGateFaceItems(pier, part, parts[i + 1]);
+        partItems.forEach(item => items.push(item));
+    });
+    return items;
+}
+
+// 同じ平面位置・同じ向きに高さの違うジョイントが重なる場合
+// （坂曲線螺旋の上下ループなど）、支持部は同じ柱を共有する。
+// 以前は最も高い支持部に集約して下段の橋脚・付属部を描かなかったが、
+// それでは下段の坂曲線付属物の描写がなくなってしまう。
+// そこで同位置のジョイント群を1本の柱に統合し、下から
+// ブロック橋脚→ミニ橋脚（最大3段で調整）→坂曲線付属物→
+// ブロック橋脚→…と積み重ねたパーツ列（stackParts）として描く。
+// 付属物の直下はミニ橋脚による調整、付属物の直上は通常の
+// ブロック橋脚になる。柱がレール両脇（±11）を通るため、
+// 下段レールは柱に挟まれて通り、付属物の梁はそのレールの直下に来る。
+// 面同士は高さ方向に重ならないため、以前の帯状表示の異常も起きない。
+// 向きが異なる（交差する）場合は統合せず、局所深度で前後を決める。
+function mergeCoincidentPiers(piers) {
+    const overallTop = pier =>
+        pier.attachmentAlpha > 0 ? pier.z : pier.topZ;
+    const groups = [];
+    piers.forEach(pier => {
+        const group = groups.find(g =>
+            Math.abs(g[0].x - pier.x) < 0.5 &&
+            Math.abs(g[0].y - pier.y) < 0.5 &&
+            Math.abs(g[0].dirX * pier.dirX + g[0].dirY * pier.dirY) > 0.99);
+        if (group) group.push(pier);
+        else groups.push([pier]);
+    });
+    return groups.map(group => {
+        if (group.length === 1) return group[0];
+        const sorted = [...group].sort((a, b) => overallTop(a) - overallTop(b));
+        const highest = sorted[sorted.length - 1];
+        const overallTopZ = overallTop(highest);
+        const parts = [];
+        let baseZ = 0;
+        sorted.forEach(pier => {
+            const supportTopZ = Math.max(pier.topZ, baseZ);
+            parts.push(...supportSegmentParts(baseZ, supportTopZ,
+                                              pier.alpha, overallTopZ));
+            if (pier.attachmentAlpha > 0) {
+                parts.push({ kind: 'attachment', partType: 'attachment',
+                             baseZ: supportTopZ, topZ: pier.z,
+                             alpha: pier.attachmentAlpha,
+                             color: pier.attachmentColor,
+                             edgeColor: SLOPE_ATTACHMENT_EDGE_COLOR,
+                             overallTopZ, pierTopZ: supportTopZ,
+                             beam: true });
+                baseZ = pier.z;
+            } else {
+                // 付属部のないジョイントでは、その直下のパーツに
+                // 梁を持たせ、直上からはブロック橋脚を積み直す
+                if (parts.length > 0 &&
+                    Math.abs(parts[parts.length - 1].topZ - supportTopZ) < 1e-9) {
+                    parts[parts.length - 1].beam = true;
+                }
+                baseZ = supportTopZ;
+            }
+        });
+        markSupportPartBoundaries(parts, overallTopZ);
+        return { x: highest.x, y: highest.y, z: highest.z,
+                 topZ: highest.topZ,
+                 dirX: highest.dirX, dirY: highest.dirY,
+                 alpha: Math.max(...sorted.map(p => p.alpha)),
+                 attachmentAlpha: highest.attachmentAlpha,
+                 attachmentColor: highest.attachmentColor,
+                 stackParts: parts, mergedJointCount: sorted.length };
+    });
+}
+
+// 旧名（集約して下段を消す方式は廃止し、統合方式に置き換えた）
+function filterCoincidentPiers(piers) {
+    return mergeCoincidentPiers(piers);
+}
+
+// 複線橋脚の柱省略（2026-12-20松岡さん決定）:
+// 複線の線間隔（D_TRACK_WIDTH=22）は橋脚柱の中心間隔（±11＝22）と
+// 等しいため、隣り合う2線のジョイントに単線ゲート型を1基ずつ付けると
+// 内側の柱同士がちょうど同じ位置に重なる。そこで、ほぼ平行で支持上端の
+// 高さがほぼ等しい橋脚同士について、柱中心同士の距離が
+// PIER_LEG_OVERLAP_DISTANCE 未満の柱（内側柱）を両基とも省略し、
+// 外側の柱と上部（梁・受け面）で支える形にする。
+// 判定は幾何条件のみで行うため、複線直線・複線曲線・複線ポイントの
+// ジョイントだけでなく、平行に並んだ単線同士でも同じ条件なら省略される。
+// 向きが異なる交差や高さの違う支持では省略しない。
+// 省略対象は pier.omitLegUs（省略する柱の横方向オフセット u の配列）に
+// 記録し、supportGateFaceItems が柱の描画を省く。梁・ミニ直方体は
+// 従来どおり描くため、描画順・前後関係の仕組みはそのまま使える。
+function markOverlappingPierLegs(piers) {
+    const overallTop = pier =>
+        pier.attachmentAlpha > 0 ? pier.z : pier.topZ;
+    const legPos = (pier, u) => ({
+        x: pier.x + pier.dirY * u,
+        y: pier.y - pier.dirX * u
+    });
+    piers.forEach(pier => { pier.omitLegUs = []; });
+    for (let i = 0; i < piers.length; i++) {
+        for (let j = i + 1; j < piers.length; j++) {
+            const a = piers[i], b = piers[j];
+            if (Math.abs(a.dirX * b.dirX + a.dirY * b.dirY) <=
+                    PIER_LEG_OVERLAP_DIR_DOT) continue;
+            if (Math.abs(overallTop(a) - overallTop(b)) >
+                    PIER_LEG_OVERLAP_TOP_TOLERANCE) continue;
+            [PIER_HALF_SPAN, -PIER_HALF_SPAN].forEach(ua => {
+                [PIER_HALF_SPAN, -PIER_HALF_SPAN].forEach(ub => {
+                    const pa = legPos(a, ua), pb = legPos(b, ub);
+                    if (Math.hypot(pa.x - pb.x, pa.y - pb.y) <
+                            PIER_LEG_OVERLAP_DISTANCE) {
+                        if (!a.omitLegUs.includes(ua)) a.omitLegUs.push(ua);
+                        if (!b.omitLegUs.includes(ub)) b.omitLegUs.push(ub);
+                    }
+                });
+            });
+        }
+    }
+    return piers;
+}
+
+// ---- 旧柱2本表現（現在は未使用。ゲート型は supportGateFaceItems） ----
+// 橋脚を柱2本に展開する。各柱は足元位置の深度キーを持つ。
+// 柱上端は pier.topZ（坂曲線の上端ジョイントでは付属部の分だけ
+// ジョイントzより1/4層低い）。topZ<=0 の場合は橋脚パーツ不要で
+// 柱は出さない（付属部のみが地上まで届く）。
+function pierColumns(pier) {
+    if (!(pier.topZ > 0)) return [];
+    return supportColumns(pier, 0, pier.topZ, pier.alpha,
+                          PIER_COLOR_FAR, PIER_COLOR_NEAR, 'pier');
+}
+
+// 坂曲線付属部を縦部材2本に展開する（レール側構造）。
+// 橋脚柱の真上に連続する位置に、坂曲線の色で描く。
+// 付属部のないジョイントでは空配列を返す。
+function attachmentColumns(pier) {
+    if (!(pier.attachmentAlpha > 0)) return [];
+    return supportColumns(pier, pier.topZ, pier.z, pier.attachmentAlpha,
+                          pier.attachmentColor, pier.attachmentColor, 'attachment');
+}
+
+// ジョイント両脇の縦部材2本（橋脚柱／坂曲線付属部共通の展開）。
+// baseZ〜topZ の区間を描き、各柱は足元位置の深度キーを持つ。
+function supportColumns(pier, baseZ, topZ, alpha, farColor, nearColor, kind) {
+    // 進行方向に直交する横方向ベクトル
+    const px = pier.dirY, py = -pier.dirX;
+    const columns = [1, -1].map(sign => {
+        const cx = pier.x + px * PIER_HALF_SPAN * sign;
+        const cy = pier.y + py * PIER_HALF_SPAN * sign;
+        return {
+            cx, cy, kind,
+            baseZ, topZ,
+            z: topZ,
+            alpha,
+            base: projectPoint(cx, cy, baseZ),
+            top: projectPoint(cx, cy, topZ),
+            // 足元（下段での位置）の奥行き。手前／奥の色分けと
+            // 代表キーに使う。描画順は区間ごとの深度で決める。
+            depth: isoPointDepth(cx, cy, 0)
+        };
+    });
+    columns.sort((c1, c2) => c1.depth - c2.depth); // 奥→手前
+    columns[0].color = farColor;
+    columns[1].color = nearColor;
+    return columns;
+}
+
+// 縦部材を高さ方向に区間分割する（1区間は最大1/8層）。
+// 各区間の深度は、足元の平面位置に区間中点の高さを加えた局所深度。
+// 区間の境界は1/8層の倍数に合わせ、段区切り線の位置とも一致させる。
+const PIER_PIECE_MAX_HEIGHT = 0.125;
+function pierColumnPieces(col) {
+    const pieces = [];
+    let baseZ = col.baseZ;
+    while (baseZ < col.topZ - 1e-9) {
+        const nextQuarter = (Math.floor(baseZ / PIER_PIECE_MAX_HEIGHT + 1e-9) + 1)
+                            * PIER_PIECE_MAX_HEIGHT;
+        const topZ = Math.min(col.topZ, nextQuarter);
+        pieces.push(Object.assign({}, col, {
+            isPiece: true,
+            baseZ, topZ,
+            overallTopZ: col.topZ,
+            base: projectPoint(col.cx, col.cy, baseZ),
+            top: projectPoint(col.cx, col.cy, topZ),
+            depth: isoPointDepth(col.cx, col.cy, (baseZ + topZ) / 2)
+        }));
+        baseZ = topZ;
+    }
+    return pieces;
+}
+
+// 縦部材1本（またはその1区間）を描く。橋脚柱は黄色、坂曲線付属部は坂曲線の色。
+// 区間分割されていない柱が渡された場合は、ここで分割して描く。
+function drawPierColumn(col) {
+    if (!col.isPiece) {
+        pierColumnPieces(col).forEach(drawPierColumn);
+        return;
+    }
+    if (!projection3D) return;
+    const isAttachment = col.kind === 'attachment';
+    ctx.save();
+    ctx.globalAlpha *= col.alpha;
+    ctx.lineCap = 'butt';
+    // 柱本体（鉛直線: baseとtopは同x）
+    ctx.strokeStyle = col.color;
+    ctx.lineWidth = PIER_COLUMN_WIDTH;
+    ctx.beginPath();
+    ctx.moveTo(col.base.x, col.base.y);
+    ctx.lineTo(col.top.x, col.top.y);
+    ctx.stroke();
+    const hw = PIER_COLUMN_WIDTH / 2;
+    // 柱の縁取り
+    ctx.strokeStyle = isAttachment ? SLOPE_ATTACHMENT_EDGE_COLOR : PIER_EDGE_COLOR;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(col.base.x - hw, col.base.y);
+    ctx.lineTo(col.top.x - hw, col.top.y);
+    ctx.moveTo(col.base.x + hw, col.base.y);
+    ctx.lineTo(col.top.x + hw, col.top.y);
+    if (isAttachment) {
+        // 付属部の上下端に区切り線を入れ、橋脚柱との境目を示す
+        ctx.moveTo(col.base.x - hw, col.base.y);
+        ctx.lineTo(col.base.x + hw, col.base.y);
+        ctx.moveTo(col.top.x - hw, col.top.y);
+        ctx.lineTo(col.top.x + hw, col.top.y);
+    }
+    ctx.stroke();
+    if (!isAttachment && isSupportSegmentBoundary(col.topZ, col.overallTopZ)) {
+        // 段の区切り線: 整数層（ブロック橋脚の境目）は強く、
+        // ミニ橋脚部分の1/4刻みは弱く描き分ける。
+        // ブロック橋脚の内部には線を入れない。
+        const isLayer = Math.abs(col.topZ - Math.round(col.topZ)) < 1e-9;
+        ctx.strokeStyle = isLayer ? PIER_EDGE_COLOR : PIER_SEGMENT_WEAK_COLOR;
+        ctx.lineWidth = isLayer ? 1.5 : 1;
+        ctx.beginPath();
+        ctx.moveTo(col.top.x - hw, col.top.y);
+        ctx.lineTo(col.top.x + hw, col.top.y);
+        ctx.stroke();
+    }
+    ctx.restore();
+}
+
+// 橋脚1基分の描画アイテムを形状に応じて構築する。
+// どちらの形状でも、区間ごとの局所深度（平面位置＋高さ）を持つ
+// アイテム列を返し、レール区間と混ぜてソートできる。
+function supportDrawItems(pier) {
+    if (PIER_SHAPE === 'gate') return supportGatePierItems(pier);
+    const items = [];
+    pierSupportParts(pier).forEach(part => {
+        const partItems = supportCuboidFaceItems(pier, part, {
+            u: 0, halfW: PIER_BLOCK_HALF_WIDTH,
+            halfD: PIER_BLOCK_HALF_DEPTH,
+            baseZ: part.baseZ, topZ: part.topZ, topFace: true,
+            railCoverHalfW: part.topZ >= part.overallTopZ - 1e-9
+                ? SUPPORT_RAIL_COVER_HALF_WIDTH : 0
+        });
+        partItems.forEach(item => items.push(item));
+    });
+    return items;
+}
+
+// 橋脚1基を描く（単体描画用。drawAll では面／柱区間ごとに
+// レールと混ぜてソートする）。
+function drawPier(pier) {
+    supportDrawItems(pier)
+        .sort((a, b) => (a.depth - b.depth) || (a.rank - b.rank))
+        .forEach(item => {
+            if (item.kind === 'supportFace') drawSupportFace(item.face);
+            else if (item.pierColumn) drawPierColumn(item.pierColumn);
+        });
+}
+
+// アイソメ用ジョイント表示: 投影した端点に小円を描く
+// 凸=レール色で塗る、凹=白抜き。平面図形のジョイント形状は投影で歪むため使わない。
+const ISO_JOINT_RADIUS = 2.8; // 従来3.5から20%小さくした（松岡さん指示）
+function drawIsoJoint(rail, ep) {
+    const pp = projectPoint(ep.x, ep.y, ep.z);
+    const isConvex = ep.type ? ep.type === 'convex'
+        : (ep.id.slice(-1) == '2' || ep.id.slice(-1) == '4');
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(pp.x, pp.y, ISO_JOINT_RADIUS, 0, Math.PI * 2);
+    ctx.fillStyle = isConvex ? (rail.color || 'deepskyblue') : '#ffffff';
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+    ctx.stroke();
+    ctx.restore();
+}
+
+function drawIsoJoints(rail) {
+    rail.getEndpointsZ().forEach(ep => drawIsoJoint(rail, ep));
+}
+
+// 中心線を持たないレール（長さ0の旗・凹凹ジョイント等）の仮表示:
+// 本体は描かず、投影した端点を灰色の小円で示すだけにする。
+function drawIsoPlaceholder(rail) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(120,120,120,0.8)';
+    ctx.fillStyle = 'rgba(200,200,200,0.5)';
+    ctx.lineWidth = 1;
+    rail.getEndpointsZ().forEach(ep => {
+        const pp = projectPoint(ep.x, ep.y, ep.z);
+        ctx.beginPath();
+        ctx.arc(pp.x, pp.y, 5, 0, Math.PI * 2);
+        ctx.fill();
         ctx.stroke();
     });
     ctx.restore();
 }
 
+// 共通アイソメレンダラ（案B）: 中心線データを投影して太線で描く。
+// drawRail 系とは別経路。呼び出し側で階層表示のalphaを設定済みであること。
+// 区間（中心線の短いポリライン）単位でも描けるようにし、drawAll では
+// 区間ごとに橋脚の面区間と混ぜて奥行きソートする。
+function drawRailIsoPiece(rail, pts, isStructure = false) {
+    if (isStructure) {
+        // 構造材は板状に描く: 溝・ハイライトを付けず、レール色の
+        // 太線のみで走行線の下に敷く（実物の板・構造部分の表現）
+        strokeProjectedCenterline(pts, 14, rail.color);
+    } else if (useRealisticRendering) {
+        strokeProjectedCenterline(pts, 14, 'black');
+        strokeProjectedCenterline(pts, 12, rail.color);
+        strokeProjectedCenterline(pts, 6, rail.highlightColor);
+        strokeProjectedCenterline(pts, 4, rail.color);
+    } else if (useRealisticRendering2) {
+        strokeProjectedCenterline(pts, 2, 'black', 6);
+        strokeProjectedCenterline(pts, 2, 'black', -6);
+        strokeProjectedCenterline(pts, 5, rail.color);
+        strokeProjectedCenterline(pts, 3, rail.highlightColor, 3.5);
+        strokeProjectedCenterline(pts, 3, rail.highlightColor, -3.5);
+        strokeProjectedCenterline(pts, 3, rail.color, 4.5);
+        strokeProjectedCenterline(pts, 3, rail.color, -4.5);
+    } else {
+        strokeProjectedCenterline(pts, rail.width, rail.color);
+    }
+}
+
+// 1レール分をまとめて描く（単体描画用。drawAll のアイソメ経路では
+// buildIsoDrawItems の区間アイテムを使う）
+function drawRailIso(rail) {
+    const centerlines = getCenterlines(rail);
+    if (centerlines.length === 0) {
+        drawIsoPlaceholder(rail);
+        return;
+    }
+    getStructureCenterlines(rail).forEach(pts => drawRailIsoPiece(rail, pts, true));
+    centerlines.forEach(pts => drawRailIsoPiece(rail, pts));
+    if (useDetailedEndpoints) drawIsoJoints(rail);
+}
+
+// アイソメ描画アイテムを構築する。レールは中心線区間、橋脚・付属部は
+// 直方体の面区間（ゲート型では柱区間）を単位とし、すべて局所深度
+// （平面位置＋高さ）で混ぜて奥→手前にソートする。これにより、
+// ジョイントを支える橋脚の手前側の面はそのレールの手前に、奥側は
+// 奥に描かれ、下段の手前を通るレールに対しても区間ごとに前後が
+// 判定される。
+// 同深度では橋脚→レール区間→ジョイント→アイコンの順に描く
+// （橋脚上端はレールの下に入り、ジョイント丸はレールの上に乗る）。
+function buildIsoDrawItems(railList) {
+    const items = [];
+    railList.forEach(rail => {
+        if (rail.skipDraw) return;
+        const visibility = getRailLayerVisibility(rail);
+        if (visibility === 'hidden') return;
+        const alpha = visibility === 'dim' ? LAYER_DIM_ALPHA : 1.0;
+        const centerlines = getCenterlines(rail);
+        if (centerlines.length === 0) {
+            items.push({ depth: isoDepthKey(rail), rank: 1,
+                         kind: 'placeholder', rail, alpha });
+        } else {
+            // 構造材は走行線より下（同深度では先）に板状に描く
+            getStructureCenterlines(rail).forEach(pts => {
+                subdivideCenterline(pts, alpha < 1 ? 0 : ISO_RAIL_PIECE_OVERLAP).forEach(piece => {
+                    items.push({ depth: piece.depth, rank: 0,
+                                 kind: 'structurePiece', rail, pts: piece.pts, alpha });
+                });
+            });
+            centerlines.forEach(pts => {
+                subdivideCenterline(pts, alpha < 1 ? 0 : ISO_RAIL_PIECE_OVERLAP).forEach(piece => {
+                    items.push({ depth: piece.depth, rank: 1,
+                                 kind: 'railPiece', rail, pts: piece.pts, alpha });
+                });
+            });
+            if (useDetailedEndpoints) {
+                rail.getEndpointsZ().forEach(ep => {
+                    items.push({ depth: isoPointDepth(ep.x, ep.y, ep.z) + 1e-4,
+                                 rank: 2, kind: 'joint', rail, ep, alpha });
+                });
+            }
+            // ニュー坂の上り方向マーカー（▶up▶）をアイソメでも描く
+            if (rail.railType === 'slopeStr') {
+                const mid = centerlines[0][Math.floor(centerlines[0].length / 2)];
+                items.push({ depth: isoPointDepth(mid.x, mid.y, mid.z) + 2e-4,
+                             rank: 2, kind: 'slopeMarker', rail, alpha });
+            }
+        }
+        if (shouldDrawLayerIcons(rail)) {
+            items.push({ depth: isoDepthKey(rail) + 1e-3, rank: 3,
+                         kind: 'icon', rail, alpha: 1.0 });
+        }
+    });
+    markOverlappingPierLegs(mergeCoincidentPiers(collectPiers(railList)))
+        .forEach(pier => {
+        supportDrawItems(pier).forEach(item => items.push(item));
+    });
+    items.sort((a, b) => (a.depth - b.depth) || (a.rank - b.rank));
+    return items;
+}
+
+// ニュー坂の上り方向マーカー（アイソメ用）:
+// 中心線上の1/3・2/3位置に、上り方向を向く二等辺三角形を投影して描き、
+// 中央に「up」表記を置く。2D平面図のマーカーと対応する。
+function drawIsoSlopeMarker(rail) {
+    const pts = getCenterline(rail);
+    if (!pts || pts.length < 2) return;
+    const at = (t) => pts[Math.round(t * (pts.length - 1))];
+    const upSign = rail.slopeDelta > 0 ? 1 : -1;
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,255,255,0.92)';
+    ctx.strokeStyle = 'rgba(120,53,0,0.9)';
+    ctx.lineWidth = 1;
+    [1 / 3, 2 / 3].forEach(t => {
+        const c = at(t);
+        const ahead = at(Math.min(1, Math.max(0, t + upSign * 0.06)));
+        const behind = at(Math.min(1, Math.max(0, t - upSign * 0.06)));
+        // 進行方向（上り）と直交方向（平面上）
+        let tx = ahead.x - behind.x, ty = ahead.y - behind.y;
+        const len = Math.hypot(tx, ty) || 1;
+        tx /= len; ty /= len;
+        const nx = ty, ny = -tx;
+        const apex = projectPoint(c.x + tx * 9, c.y + ty * 9, c.z);
+        const bl = projectPoint(c.x - tx * 6 - nx * 6, c.y - ty * 6 - ny * 6, c.z);
+        const br = projectPoint(c.x - tx * 6 + nx * 6, c.y - ty * 6 + ny * 6, c.z);
+        ctx.beginPath();
+        ctx.moveTo(apex.x, apex.y);
+        ctx.lineTo(bl.x, bl.y);
+        ctx.lineTo(br.x, br.y);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+    });
+    const mid = at(0.5);
+    const mp = projectPoint(mid.x, mid.y, mid.z);
+    ctx.translate(mp.x, mp.y);
+    ctx.scale(1, -1); // ワールドy反転を文字だけ戻す
+    ctx.fillStyle = 'rgba(120,53,0,0.95)';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('up', 0, 0);
+    ctx.restore();
+}
+
+// 地面グリッド（アイソメ閲覧時の方位・縮尺の目安、z=0、80単位間隔）
+function drawIsoGroundGrid() {
+    let minX = -400, maxX = 400, minY = -400, maxY = 400;
+    if (rails.length > 0) {
+        minX = Infinity; maxX = -Infinity; minY = Infinity; maxY = -Infinity;
+        rails.forEach(rail => {
+            rail.getEndpointsZ().forEach(ep => {
+                if (ep.x < minX) minX = ep.x;
+                if (ep.x > maxX) maxX = ep.x;
+                if (ep.y < minY) minY = ep.y;
+                if (ep.y > maxY) maxY = ep.y;
+            });
+        });
+        const pad = RAIL_LENGTH;
+        minX = Math.floor((minX - pad) / RAIL_LENGTH) * RAIL_LENGTH;
+        maxX = Math.ceil((maxX + pad) / RAIL_LENGTH) * RAIL_LENGTH;
+        minY = Math.floor((minY - pad) / RAIL_LENGTH) * RAIL_LENGTH;
+        maxY = Math.ceil((maxY + pad) / RAIL_LENGTH) * RAIL_LENGTH;
+    }
+    ctx.save();
+    ctx.strokeStyle = 'rgba(0,0,0,0.10)';
+    ctx.lineWidth = 1;
+    for (let gx = minX; gx <= maxX; gx += RAIL_LENGTH) {
+        const p1 = projectPoint(gx, minY, 0);
+        const p2 = projectPoint(gx, maxY, 0);
+        ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
+    }
+    for (let gy = minY; gy <= maxY; gy += RAIL_LENGTH) {
+        const p1 = projectPoint(minX, gy, 0);
+        const p2 = projectPoint(maxX, gy, 0);
+        ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
+    }
+    ctx.restore();
+}
+
 // 1レール分の描画（投影・橋脚・多階層アイコン込み）
 // 呼び出し側で階層表示の可否・alphaを設定済みであること
-function drawRailWithProjection(rail, detailed) {
-    if (projection3D) drawPiers(rail);
-    if (projection3D && isSlopeRail(rail)) {
-        drawSlopeRailProjected(rail);
-        if (detailed) drawRailEndpoints(rail, true);
+function drawRailWithProjection(rail, detailed, skipSlopeAttachment = false) {
+    if (projection3D) {
+        // アイソメ閲覧モード: 共通レンダラで中心線を投影描画（案B）
+        drawRailIso(rail);
     } else {
-        ctx.save();
-        if (projection3D && rail.z !== 0) {
-            ctx.translate(rail.z * PROJ_DX_PER_LAYER, rail.z * PROJ_DY_PER_LAYER);
-        }
-        rail.draw();
+        rail.draw(skipSlopeAttachment);
         if (detailed) drawRailEndpoints(rail);
-        ctx.restore();
     }
 }
 
@@ -370,7 +1687,10 @@ function drawAll() {
 	// 描画軽減: 画面外判定フラグ設定（条件付き）
 	// ========================================
 	let skippedCount = 0;
-	if (usePerformanceMode) {
+	if (projection3D) {
+		// アイソメ閲覧時は2D画面外判定が投影位置と合わないため全レール描画
+		rails.forEach(rail => { rail.skipDraw = false; });
+	} else if (usePerformanceMode) {
 		// 条件を満たす場合のみフラグ更新
 		if (shouldUpdateFlags()) {
 			skippedCount = updateSkipDrawFlags();
@@ -404,39 +1724,80 @@ function drawAll() {
 		useDetailedEndpoints = false;
 	}
 
+	if (projection3D) drawIsoGroundGrid();
+
 	// レールとジョイントの描画
-	// 描画順: 端点z範囲の下限が低い順（高架が地上レールの上に重なる）
+	// 描画順: 2Dは端点z範囲の下限が低い順（高架が地上レールの上に重なる）。
+	// アイソメは視線方向の奥行きキー順（奥・低いものから手前・高いものへ）。
 	const sortedRails = [...rails].sort((a, b) => {
+		if (projection3D) return isoDepthKey(a) - isoDepthKey(b);
 		const ra = getRailZRange(a), rb = getRailZRange(b);
 		return (ra.zMin - rb.zMin) || (ra.zMax - rb.zMax);
 	});
-	if (useDetailedEndpoints) {
-		// 詳細モード: レール描画直後にそのジョイントを描画
-		sortedRails.forEach(rail => {
-            if (!rail.skipDraw) {
-            const visibility = getRailLayerVisibility(rail);
-            if (visibility === 'hidden') return; // 上の階層は表示しない
-            ctx.save();
-            ctx.globalAlpha = visibility === 'dim' ? LAYER_DIM_ALPHA : 1.0;
-            drawRailWithProjection(rail, true);
-            if (visibility === 'normal') drawMultiLayerIcons(rail);
-            ctx.restore();
-            }
-        });
-	} else {
-		// シンプルモード: 端点は最後にまとめて描画
-		sortedRails.forEach(rail => {
-			if (!rail.skipDraw) {  // 画面外はスキップ
-            const visibility = getRailLayerVisibility(rail);
-            if (visibility === 'hidden') return; // 上の階層は表示しない
-            ctx.save();
-            ctx.globalAlpha = visibility === 'dim' ? LAYER_DIM_ALPHA : 1.0;
-            drawRailWithProjection(rail, false);
-            if (visibility === 'normal') drawMultiLayerIcons(rail);
-            ctx.restore();
+	const drawOneRail = (rail, detailed, skipSlopeAttachment = false) => {
+		if (rail.skipDraw) return;
+		const visibility = getRailLayerVisibility(rail);
+		if (visibility === 'hidden') return; // 上の階層は表示しない
+		ctx.save();
+		ctx.globalAlpha = visibility === 'dim' ? LAYER_DIM_ALPHA : 1.0;
+		drawRailWithProjection(rail, detailed, skipSlopeAttachment);
+		if (shouldDrawLayerIcons(rail)) drawMultiLayerIcons(rail);
+		ctx.restore();
+	};
+	if (projection3D) {
+		// アイソメ: レール区間と橋脚の面区間を局所深度で混ぜて描く
+		// （buildIsoDrawItems 参照）。橋脚は下段に自動配置される部品
+		// として足元の平面位置に立ち、面区間ごとに高さを含めた深度で
+		// ソートされるため、支えるレールに対して手前側の面は手前に、
+		// 奥側は奥に描かれる。
+		buildIsoDrawItems(sortedRails).forEach(item => {
+			if (item.kind === 'supportFace') {
+				drawSupportFace(item.face);
+				return;
 			}
+			if (item.pierColumn) {
+				drawPierColumn(item.pierColumn);
+				return;
+			}
+			ctx.save();
+			ctx.globalAlpha = item.alpha;
+			if (item.kind === 'railPiece') drawRailIsoPiece(item.rail, item.pts);
+			else if (item.kind === 'structurePiece') drawRailIsoPiece(item.rail, item.pts, true);
+			else if (item.kind === 'placeholder') drawIsoPlaceholder(item.rail);
+			else if (item.kind === 'joint') drawIsoJoint(item.rail, item.ep);
+			else if (item.kind === 'slopeMarker') drawIsoSlopeMarker(item.rail);
+			else if (item.kind === 'icon') drawMultiLayerIcons(item.rail);
+			ctx.restore();
 		});
-		drawSimpleEndpoints();
+		if (!useDetailedEndpoints) {
+			sortedRails.forEach(rail => {
+				if (getRailLayerVisibility(rail) !== 'hidden' && isIsoDrawableRail(rail)) {
+					drawIsoJoints(rail);
+				}
+			});
+		}
+	} else {
+		// 平面図: 坂曲線の付属部(ミニ橋脚相当ブロック)を先に描き、
+		// レール本体をその上に描く2パス方式にする。付属部の中心は
+		// ジョイント中心にあるため、接続先を含む他レールと重なる
+		// 部分では付属部が下になり、脚部(レール幅の外側)は見える。
+		sortedRails.forEach(rail => {
+			if (rail.skipDraw || rail.railType !== 'slopeCurve') return;
+			const visibility = getRailLayerVisibility(rail);
+			if (visibility === 'hidden') return;
+			ctx.save();
+			ctx.globalAlpha = visibility === 'dim' ? LAYER_DIM_ALPHA : 1.0;
+			rail.drawAttachmentPlan();
+			ctx.restore();
+		});
+		if (useDetailedEndpoints) {
+			// 詳細モード: レール描画直後にそのジョイントを描画
+			sortedRails.forEach(rail => drawOneRail(rail, true, true));
+		} else {
+			// シンプルモード: 端点は最後にまとめて描画
+			sortedRails.forEach(rail => drawOneRail(rail, false, true));
+			drawSimpleEndpoints();
+		}
 	}
 	
 	// 設定を復元
@@ -499,8 +1860,8 @@ function drawAll() {
 
         ctx.restore();
 
-        // 放射状メニュー描画（全画面モード時はS/R/L矢印も）
-         if (fsMenuOpen || (isFullscreen && fsSrlVisible && rails.length > 0)) {
+        // 放射状メニュー描画（全画面モード時はS/R/L矢印も。アイソメ閲覧時は出さない）
+         if (!projection3D && (fsMenuOpen || (isFullscreen && fsSrlVisible && rails.length > 0))) {
             drawFsArrows();
         }
 }

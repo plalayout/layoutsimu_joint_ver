@@ -627,3 +627,14 @@
     background: rgba(100,180,255,0.90);
     color: #fff;
 }
+
+#iso-direction {
+    font-size: 13px;
+    cursor: default;
+}
+
+#iso-rotate-left:disabled,
+#iso-rotate-right:disabled {
+    opacity: 0.35;
+    cursor: default;
+}

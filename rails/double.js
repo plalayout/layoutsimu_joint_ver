@@ -346,13 +346,14 @@ class UTurnRail extends ComplexRail {
 				Curve2.color = this.color;
 				Curve2.highlightColor = this.highlightColor;
         
-//レールでないパーツ
+//レールでないパーツ（構造材。中心線抽出の対象外）
 		const UturnPart1 = new Curve(C1end.x, C1end.y, this.id +'-p1',dir,RAIL_LENGTH * this.URAIL_RADIUS_RATIO);
 		UturnPart1.angle = reversedegAngle(C1end.angle);
 		UturnPart1.turnAngle = 90;
 		UturnPart1.color = this.color;
 		UturnPart1.highlightColor = this.highlightColor;
 
+        UturnPart1.isTrack = false;
         this.components.push(Curve1,UturnMain,Curve2,UturnPart1);
     }
 
@@ -362,30 +363,30 @@ class UTurnRail extends ComplexRail {
     draw() {
 
         this._sync();
-		
+
 		this.drawFacilities();
-        
-		this.components.slice(-1).forEach(c => c.drawWithWidth(14, this.color,0,0));
-		
+
+        // 走行線と構造材の区別は isTrack フラグによる（位置依存にしない）
+        const track = this.trackComponents();
+        const structure = this.structureComponents();
+		structure.forEach(c => c.drawWithWidth(14, this.color,0,0));
+
         if (useRealisticRendering) {
             // リアル描画（層ごと全体）
-			console.log('draw real 1');
-            this.components.slice(0,3).forEach(c => c.drawWithWidth(14, 'black'));
-            this.components.slice(0,3).forEach(c => c.drawWithWidth(12, this.color));
-            this.components.slice(0,3).forEach(c => c.drawWithWidth(6, this.highlightColor));
-            this.components.slice(0,3).forEach(c => c.drawWithWidth(4, this.color));
+            track.forEach(c => c.drawWithWidth(14, 'black'));
+            track.forEach(c => c.drawWithWidth(12, this.color));
+            track.forEach(c => c.drawWithWidth(6, this.highlightColor));
+            track.forEach(c => c.drawWithWidth(4, this.color));
         }else if (useRealisticRendering2) {
-						console.log('draw real 2');
-
-			this.components[0].drawWithWidth(5, this.color, 4, 0);
-			this.components[1].drawWithWidth(5, this.color, 0, 0);
-			this.components[2].drawWithWidth(5, this.color, 4, 0);
-            this.components.slice(0,3).forEach(c => c.drawWithDoubleLine(2, 'black', 6));
-            this.components.slice(0,3).forEach(c => c.drawWithDoubleLine(3, 'black', 3.5));
-            this.components.slice(0,3).forEach(c => c.drawWithDoubleLine(3, this.color, 4.5));
+			track[0].drawWithWidth(5, this.color, 4, 0);
+			track[1].drawWithWidth(5, this.color, 0, 0);
+			track[2].drawWithWidth(5, this.color, 4, 0);
+            track.forEach(c => c.drawWithDoubleLine(2, 'black', 6));
+            track.forEach(c => c.drawWithDoubleLine(3, 'black', 3.5));
+            track.forEach(c => c.drawWithDoubleLine(3, this.color, 4.5));
         }else{
             // シンプル描画
-            this.components.slice(0,3).forEach(c => c.draw());
+            track.forEach(c => c.draw());
         }
     }
 

@@ -11,6 +11,15 @@ function saveLayout() {
 // ショートカット形式の保存/読込
 // ========================================
 
+// 保存ファイル読込時は階層表示を全階層表示へリセットする
+// （2026-12-20松岡さん指示）。4階表示のまま2階までのセットを
+// 読み込むと、なにもない階を表示した状態になるため。
+// 表示ラベル（layer-display）も合わせて更新する。
+function resetLayerDisplay() {
+    activeLayer = -1;
+    if (typeof updateLayerUI === 'function') updateLayerUI();
+}
+
 // ショートカット形式で保存
 function loadLayout() {
     const layoutData = document.getElementById('layoutData').value.trim();
@@ -22,9 +31,11 @@ function loadLayout() {
     railProgression.endpointIndex = 1;
     railProgression.isReversed = false;
     LastselectedShape = null;
-    activeLayer = -1;
+    resetLayerDisplay();
     // ショートカット形式で読み込み
     executeShortcutBuffer(layoutData);
+    // 読込後の最上階に合わせて階層ボタンの表示も更新する
+    resetLayerDisplay();
 }
 
 // LocalStorage保存/読込
