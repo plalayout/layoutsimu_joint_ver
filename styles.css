@@ -1,0 +1,629 @@
+        * {
+            box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
+        }
+        
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: sans-serif;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            height: 100dvh;
+        }
+        
+        /* 横長画面（landscape）でサイドバー表示 */
+        @media (orientation: landscape) and (min-width: 1024px) and (min-height: 600px) {
+            body {
+                flex-direction: row;
+                flex-wrap: wrap;
+            }
+            
+            #canvas-container {
+                flex: 1 1 calc(100% - 350px);
+                max-height: calc(100vh - 60px);
+                max-height: calc(100dvh - 60px);
+                border-bottom: none;
+                border-right: 2px solid #333;
+            }
+            
+            canvas {
+                width: 100%;
+                height: 100%;
+                object-fit: contain;
+            }
+            
+            .controls {
+                width: 350px;
+                height: calc(100vh - 60px) !important;
+                height: calc(100dvh - 60px) !important;
+                max-height: none !important;
+                min-height: auto !important;
+                overflow-y: auto;
+                flex-shrink: 0;
+                padding: 15px;
+            }
+            
+            .color-legend {
+                position: fixed;
+                bottom: 0;
+                left: 0;
+                width: calc(100% - 350px);
+                margin: 0;
+                border-radius: 0;
+                border-top: 2px solid #333;
+                z-index: 100;
+                flex-wrap: nowrap;
+                overflow-x: auto;
+                overflow-y: hidden;
+            }
+            
+            /* ボタンを大きく、使いやすく */
+            button {
+                padding: 14px 10px;
+                font-size: 15px;
+                min-width: 90px;
+            }
+            
+            .button-group {
+                gap: 8px;
+                margin-bottom: 12px;
+            }
+            
+            .slot-btn {
+                padding: 10px 5px !important;
+                font-size: 13px !important;
+            }
+            
+            .section-title {
+                margin-top: 15px;
+                margin-bottom: 8px;
+            }
+        }
+        
+        /* さらに広い画面ではサイドバーを広く */
+        @media (orientation: landscape) and (min-width: 1600px) {
+            .controls {
+                width: 380px;
+            }
+            
+            #canvas-container {
+                flex: 1 1 calc(100% - 380px);
+            }
+            
+            .color-legend {
+                width: calc(100% - 380px);
+            }
+            
+            button {
+                padding: 16px 12px;
+                font-size: 16px;
+            }
+        }
+        
+        /* スマホ縦持ち: Canvas固定、Controls最大化 */
+        @media (orientation: portrait) and (max-width: 768px) {
+
+            
+            canvas {
+                width: 100%;
+                height: 100%;
+                object-fit: contain;
+            }
+            
+            .controls {
+                flex: 1;
+                height: auto;
+                min-height: 200px;      /* 最低限の高さ確保 */
+                max-height: none;
+            }
+        }
+        
+        #canvas-container {
+            width: 100%;
+            flex: 1;
+            min-height: 400px;
+            background: #f0f0f0;
+            touch-action: none;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        /* 全画面ボタン（canvas右上に重ねて固定） */
+        #btn-fullscreen {
+            position: absolute;
+            top: 8px;
+            left: 8px;
+            z-index: 150;
+            width: 36px;
+            height: 36px;
+            padding: 0;
+            font-size: 18px;
+            line-height: 36px;
+            text-align: center;
+            background: rgba(255,255,255,0.75);
+            border: 1px solid #999;
+            border-radius: 6px;
+            cursor: pointer;
+            user-select: none;
+        }
+        #btn-fullscreen:hover { background: rgba(255,255,255,0.95); }
+        
+        /* 全画面時は通常の全画面ボタンを非表示 */
+        body.fullscreen #btn-fullscreen { display: none; }
+
+        /* 全画面モード */
+        body.fullscreen #canvas-container {
+            position: fixed;
+            inset: 0;
+            max-height: none;
+            z-index: 200;
+            border: none;
+        }
+
+        body.fullscreen .color-legend,
+        body.fullscreen .controls {
+            display: none;
+        }
+
+        /* 全画面時のオーバーレイボタン群 */
+        #fs-overlay {
+            display: none;
+            position: fixed;
+            top: 8px;
+            left: 0;
+            right: 0;
+            z-index: 300;
+            pointer-events: none;
+            padding: 0 8px;
+            justify-content: space-between;
+            align-items: flex-start;
+        }
+        body.fullscreen #fs-overlay { display: flex; }
+
+        .fs-btn {
+            pointer-events: auto;
+            width: 40px;
+            height: 40px;
+            padding: 0;
+            font-size: 18px;
+            line-height: 40px;
+            text-align: center;
+            background: rgba(255,255,255,0.80);
+            border: 1px solid #999;
+            border-radius: 6px;
+            cursor: pointer;
+            user-select: none;
+            margin-left: 4px;
+        }
+        .fs-btn:hover { background: rgba(255,255,255,0.97); }
+        #fs-left, #fs-right {
+            display: flex;
+            gap: 4px;
+        }
+
+        /* 全画面モード: 凡例2層パネル */
+        #fs-legend {
+            display: none;
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            z-index: 300;
+            background: rgba(240,240,240,0.95);
+            border-top: 1px solid #aaa;
+            user-select: none;
+            flex-shrink: 0;
+            flex-grow: 0;
+            height: 0;
+        }
+        body.fullscreen #fs-legend { display: block; height: auto; }
+
+        body.fullscreen #zoom-controls {
+            bottom: calc(8px + var(--fs-legend-height, 60px));
+        }  
+
+        /* 上段: カテゴリタブ */
+        #fs-legend-tabs {
+            display: flex;
+            border-bottom: 1px solid #bbb;
+        }
+        .fs-tab {
+            flex: 1;
+            padding: 5px 0;
+            font-size: 13px;
+            font-weight: bold;
+            text-align: center;
+            background: rgba(220,220,220,0.9);
+            border: none;
+            border-right: 1px solid #bbb;
+            cursor: pointer;
+            color: #333;
+        }
+        .fs-tab:last-child { border-right: none; }
+        .fs-tab.active {
+            background: rgba(255,255,255,0.97);
+            color: #0055cc;
+            border-bottom: 2px solid #0055cc;
+        }
+
+        /* 下段: 凡例アイテム横スクロール */
+        #fs-legend-items {
+            display: flex;
+            overflow-x: auto;
+            overflow-y: hidden;
+            padding: 4px 6px;
+            gap: 4px;
+            -webkit-overflow-scrolling: touch;
+            scroll-behavior: smooth;
+        }
+        #fs-legend-items::-webkit-scrollbar { height: 4px; }
+        #fs-legend-items::-webkit-scrollbar-thumb { background: #aaa; border-radius: 2px; }
+
+        .fs-legend-item {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 2px;
+            padding: 4px 6px;
+            background: rgba(255,255,255,0.85);
+            border: 1px solid #ccc;
+            border-radius: 5px;
+            cursor: pointer;
+            white-space: nowrap;
+            font-size: 11px;
+            min-width: 44px;
+            flex-shrink: 0;
+        }
+        .fs-legend-item:active { background: rgba(200,220,255,0.95); }
+        .fs-legend-color {
+            width: 20px;
+            height: 10px;
+            border-radius: 2px;
+            border: 1px solid #aaa;
+        }
+        .fs-legend-sep {
+            width: 1px;
+            background: #bbb;
+            margin: 2px 2px;
+            flex-shrink: 0;
+        }
+
+        s-slot-panel {
+             position: fixed;
+             bottom: 60px;
+             left: 50%;
+             transform: translateX(-50%);
+             background: rgba(240,240,240,0.97);
+             border: 1px solid #aaa;
+             border-radius: 8px;
+             padding: 10px 14px;
+             z-index: 400;
+             display: flex;
+             flex-direction: column;
+             gap: 8px;
+             align-items: center;
+        }
+        s-slot-btns {
+            display: flex;
+            gap: 6px;
+        }
+        s-slot-btns button {
+            width: 44px;
+            height: 44px;
+            font-size: 16px;
+            border-radius: 6px;
+            border: 1px solid #aaa;
+            background: #fff;
+            cursor: pointer;
+        }
+        s-slot-cancel {
+            font-size: 13px;
+            padding: 4px 12px;
+            border-radius: 4px;
+            border: 1px solid #aaa;
+            background: #eee;
+            cursor: pointer;
+        }
+
+        #fs-slot-panel {
+            position: fixed;
+            bottom: 70px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(240,240,240,0.97);
+            border: 1px solid #aaa;
+            border-radius: 8px;
+            padding: 10px 14px;
+            z-index: 400;
+            flex-direction: column;
+            gap: 8px;
+            align-items: center;
+        }
+        #fs-slot-btns {
+            display: flex;
+            gap: 6px;
+        }
+        #fs-slot-btns button {
+            width: 44px;
+            height: 44px;
+            font-size: 16px;
+            border-radius: 6px;
+            border: 1px solid #aaa;
+            background: #fff;
+            cursor: pointer;
+        }
+        #fs-slot-cancel {
+            font-size: 13px;
+            padding: 4px 12px;
+            border-radius: 4px;
+            border: 1px solid #aaa;
+            background: #eee;
+            cursor: pointer;
+        }     
+
+
+        canvas {
+            display: block;
+            touch-action: none;
+            /* コンテナに収まる最大サイズで、キャンバス実寸比を維持 */
+           /* max-width: 100%;*/
+           /* max-height: 100%;*/
+            width: auto;
+            height: auto;
+        }
+        
+        .controls {
+            flex-shrink: 0;
+            height: 150px;
+            min-height: 150px;
+            overflow-y: auto;
+            overflow-x: hidden;
+            padding: 10px;
+            background: #fafafa;
+        }
+        
+        @media (min-height: 800px) {
+            .controls {
+                height: 200px;
+                min-height: 200px;
+            }
+            #canvas-container {
+                max-height: calc(100vh - 80px);
+                max-height: calc(100dvh - 80px);
+            }
+        }
+        
+        @media (min-height: 1000px) {
+            #canvas-container {
+                max-height: calc(100vh - 180px);
+                max-height: calc(100dvh - 180px);
+            }
+        }
+        
+        .button-group {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 5px;
+            margin-bottom: 10px;
+        }
+        
+        button {
+            padding: 12px 16px;
+            font-size: 14px;
+            border: 1px solid #666;
+            background: #fff;
+            border-radius: 5px;
+            cursor: pointer;
+            flex: 1;
+            min-width: 80px;
+            touch-action: manipulation;
+        }
+        
+        button:active {
+            background: #ddd;
+        }
+        
+        .rail-buttons button {
+            min-width: 100px;
+        }
+        
+        .slot-btn {
+            font-size: 12px !important;
+            padding: 8px 5px !important;
+            min-width: 0 !important;
+        }
+        
+        input[type="text"], textarea {
+            width: 100%;
+            padding: 10px;
+            font-size: 14px;
+            border: 1px solid #666;
+            border-radius: 5px;
+            margin-bottom: 5px;
+        }
+        
+        textarea {
+            min-height: 80px;
+            font-family: monospace;
+        }
+        
+        .context-menu {
+            position: fixed;
+            background-color: white;
+            border: 2px solid black;
+            border-radius: 5px;
+            display: none;
+            z-index: 1000;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+        }
+        
+        .context-menu div {
+            padding: 15px 20px;
+            cursor: pointer;
+            font-size: 16px;
+            border-bottom: 1px solid #ddd;
+        }
+        
+        .context-menu div:last-child {
+            border-bottom: none;
+        }
+        
+        .context-menu div:active {
+            background-color: #ddd;
+        }
+        
+		.section-title {
+			font-weight: bold;
+			margin: 10px 0 5px 0;
+			color: #333;
+			cursor: pointer;
+			user-select: none;
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			padding: 4px 6px;
+			border-radius: 4px;
+			background: #e8e8e8;
+			transition: background 0.15s;
+		}
+		.section-title:hover {
+			background: #d8d8d8;
+		}
+		.section-title .toggle-arrow {
+			font-size: 10px;
+			color: #666;
+			transition: transform 0.2s;
+			display: inline-block;
+		}
+		.section-title.collapsed .toggle-arrow {
+			transform: rotate(-90deg);
+		}
+		.section-content {
+			overflow: hidden;
+			transition: max-height 0.25s ease, opacity 0.2s ease;
+			max-height: 600px;
+			opacity: 1;
+		}
+		.section-content.collapsed {
+			max-height: 0;
+			opacity: 0;
+		}
+        
+        .color-legend {
+            display: flex;
+            flex-wrap: nowrap;  /* 折り返しなし */
+            gap: 15px;
+            padding: 10px;
+            background: #f9f9f9;
+            border-radius: 5px;
+            margin-bottom: 10px;
+            
+            /* 横スクロール有効化 */
+            overflow-x: auto;
+            overflow-y: hidden;
+            
+            /* スムーズスクロール */
+            scroll-behavior: smooth;
+            
+            /* スクロールバーのスタイリング（Webkit系ブラウザ） */
+            scrollbar-width: thin;
+            scrollbar-color: #888 #f1f1f1;
+        }
+        
+        .color-legend::-webkit-scrollbar {
+            height: 6px;
+        }
+        
+        .color-legend::-webkit-scrollbar-track {
+            background: #f1f1f1;
+            border-radius: 3px;
+        }
+        
+        .color-legend::-webkit-scrollbar-thumb {
+            background: #888;
+            border-radius: 3px;
+        }
+        
+        .color-legend::-webkit-scrollbar-thumb:hover {
+            background: #555;
+        }
+        
+        .color-item {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            font-size: 12px;
+            white-space: nowrap;  /* テキスト折り返しなし */
+            flex-shrink: 0;  /* アイテムが縮まないようにする */
+            
+            /* タップ可能にする */
+            cursor: pointer;
+            padding: 5px 8px;
+            border-radius: 4px;
+            transition: background-color 0.2s;
+        }
+        
+        .color-item:hover {
+            background-color: rgba(0, 0, 0, 0.05);
+        }
+        
+        .color-item:active {
+            background-color: rgba(0, 0, 0, 0.1);
+        }
+        
+        .color-box {
+            width: 20px;
+            height: 20px;
+            border: 1px solid #333;
+            border-radius: 3px;
+            flex-shrink: 0;  /* サイズ固定 */
+        }
+        
+        @media (max-width: 600px) {
+            button {
+                font-size: 12px;
+                padding: 10px 12px;
+            }
+            
+            .color-legend {
+                font-size: 11px;
+                gap: 12px;
+            }
+            
+            .color-item {
+                padding: 4px 6px;
+            }
+        }
+
+#canvas-container {
+    position: relative;
+}
+#zoom-controls {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    z-index: 10;
+}
+#zoom-controls button {
+    width: 36px;
+    height: 36px;
+    font-size: 20px;
+    border-radius: 6px;
+    border: 1px solid #aaa;
+    background: rgba(255,255,255,0.85);
+    cursor: pointer;
+    line-height: 1;
+}
+
+#toggleProjection.active {
+    background: rgba(100,180,255,0.90);
+    color: #fff;
+}
