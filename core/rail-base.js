@@ -36,6 +36,12 @@ class RailBase {
         
         // ========== 描画軽減用フラグ ==========
         this.skipDraw = false;  // 画面外判定フラグ
+
+        // 走行線かどうか。複合レールの構成部品のうち、十字ポイントの
+        // 構造材やUターンの非レール部品など、列車が走らない部品は
+        // 構築時に isTrack=false と明示する。中心線抽出（アイソメ描画・
+        // 将来の列車走行・経路探索）はこのフラグで走行線だけを集める。
+        this.isTrack = true;
         
         // ========== トグル可否フラグ ==========
         this.canToggleType = false;     // A/B, L/R切り替えの可否
@@ -78,6 +84,35 @@ class RailBase {
             if (ep.z === undefined) ep.z = this.z;
         });
         return eps;
+    }
+
+    // 端点z範囲。this.z は基点（起点）のzであり、所属階の定義には使わない。
+    getZRange() {
+        let zMin = this.z, zMax = this.z;
+        this.getEndpointsZ().forEach(ep => {
+            if (ep.z < zMin) zMin = ep.z;
+            if (ep.z > zMax) zMax = ep.z;
+        });
+        return { zMin, zMax };
+    }
+
+    // 所属階は基点ではなく最低点で定義する（2026-12-20決定）。
+    // 坂曲線／ニュー坂は両端のうち低い方の階に所属し、
+    // 幾何的に同じ配置なら置いた向きによらず同じ所属になる。
+    // 戻り値は所属階の基準z（地上z=0が1階、z=1が2階）。
+    getFloorZ() {
+        return Math.floor(this.getZRange().zMin + 1e-6);
+    }
+
+    // z<0（地下）は禁止。最低点が地下になる場合は、
+    // 最低点が地上（z=0）に来るまで全体を持ち上げて地上配置とする。
+    // 戻り値は持ち上げ量（0なら変更なし）。
+    clampAboveGround() {
+        const { zMin } = this.getZRange();
+        if (zMin >= -1e-9) return 0;
+        this.z += -zMin;
+        if (this._dirty !== undefined) this._dirty = true;
+        return -zMin;
     }
 
 
@@ -184,6 +219,18 @@ class ComplexRail extends RailBase {
 	drawFacilities(){
 	//走行部分以外のレール装飾パーツがある場合、各クラスでここに記載
 	}
+
+    // 走行線の構成部品（isTrack が false でないもの）
+    trackComponents() {
+        this._sync();
+        return this.components.filter(c => c.isTrack !== false);
+    }
+
+    // 構造材・装飾の構成部品（isTrack=false と明示されたもの）
+    structureComponents() {
+        this._sync();
+        return this.components.filter(c => c.isTrack === false);
+    }
  
     // ========== 同期 ==========
     

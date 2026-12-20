@@ -80,8 +80,9 @@ function importLayoutJSON(json) {
     railProgression.endpointIndex = 1;
     railProgression.isReversed = false;
     LastselectedShape = null;
-    activeLayer = -1;
-    if (typeof updateLayerUI === 'function') updateLayerUI();
+    // 保存ファイル読込時は階層表示を全階層表示へリセットする
+    if (typeof resetLayerDisplay === 'function') resetLayerDisplay();
+    else activeLayer = -1;
 
     for (const entry of data.rails) {
         const options = {
@@ -116,6 +117,8 @@ function importLayoutJSON(json) {
         }
     }
 
+    // 読込後の最上階に合わせて階層表示UIも更新する（全階層表示のまま）
+    if (typeof resetLayerDisplay === 'function') resetLayerDisplay();
     drawAll();
     return rails.length;
 }

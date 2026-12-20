@@ -1185,7 +1185,7 @@ class CrossPointRail extends ComplexRail {
 		curve3.turnAngle = 90;
 		curve3.radius = RAIL_LENGTH/2;
 		curve3.color = this.color;
-		curve3.structure = 'true';
+		curve3.isTrack = false; // 構造材（走行路ではない）
 		
 		const { x: offset3X, y: offset3Y } = rotatePoint(0, RAIL_LENGTH, angleRad);
         
@@ -1195,7 +1195,7 @@ class CrossPointRail extends ComplexRail {
 		curve4.turnAngle = 90;
 		curve4.radius = RAIL_LENGTH/2;
         curve4.color = this.color;
- 		curve3.structure = 'true';
+		curve4.isTrack = false; // 構造材（走行路ではない）
        
         this.components.push(straight1, straight2, curve1, curve2,curve3,curve4);
     }
@@ -1205,26 +1205,30 @@ class CrossPointRail extends ComplexRail {
     ========================= */
     draw() {
         this._sync();
+        // 走行路と構造材の区別は isTrack フラグによる（位置依存にしない）
+        const track = this.trackComponents();
+        const structure = this.structureComponents();
         if (useRealisticRendering) {
-			//走行路でないパーツ
-            this.components.slice(-2).forEach(c => c.drawWithWidth(14, 'black'));
-            this.components.slice(-2).forEach(c => c.drawWithWidth(12, this.color));
-		
+			//走行路でないパーツ（構造材を先に描く）
+            structure.forEach(c => c.drawWithWidth(14, 'black'));
+            structure.forEach(c => c.drawWithWidth(12, this.color));
+
 		　　//走行路部分
-            this.components.slice(0, 4).forEach(c => c.drawWithWidth(14, 'black'));
-            this.components.slice(0, 4).forEach(c => c.drawWithWidth(12, this.color));
-            this.components.slice(0, 4).forEach(c => c.drawWithWidth(6, this.highlightColor));
-            this.components.slice(0, 4).forEach(c => c.drawWithWidth(4, this.color));
+            track.forEach(c => c.drawWithWidth(14, 'black'));
+            track.forEach(c => c.drawWithWidth(12, this.color));
+            track.forEach(c => c.drawWithWidth(6, this.highlightColor));
+            track.forEach(c => c.drawWithWidth(4, this.color));
         } else if (useRealisticRendering2) {
 			//走行路でないパーツ
-            this.components.slice(-2).forEach(c => c.drawWithDoubleLine(2, 'black',6));
-            this.components.slice(-2).forEach(c => c.drawWithDoubleLine(3, 'black',3.5));
-            this.components.slice(-2).forEach(c => c.drawWithDoubleLine(3, this.color,4.5));
-            // リアル描画（層ごと全体）
-            this.components.slice(0, 2).forEach(c => c.drawWithWidth(5, this.color,4));
-            this.components.slice(0, 4).forEach(c => c.drawWithDoubleLine(2, 'black',6));
-            this.components.slice(0, 4).forEach(c => c.drawWithDoubleLine(3, 'black',3.5));
-            this.components.slice(0, 4).forEach(c => c.drawWithDoubleLine(3, this.color,4.5));
+            structure.forEach(c => c.drawWithDoubleLine(2, 'black',6));
+            structure.forEach(c => c.drawWithDoubleLine(3, 'black',3.5));
+            structure.forEach(c => c.drawWithDoubleLine(3, this.color,4.5));
+            // リアル描画（層ごと全体）。直線部分は中央線を短くする
+            track.filter(c => c instanceof StraightRail)
+                 .forEach(c => c.drawWithWidth(5, this.color,4));
+            track.forEach(c => c.drawWithDoubleLine(2, 'black',6));
+            track.forEach(c => c.drawWithDoubleLine(3, 'black',3.5));
+            track.forEach(c => c.drawWithDoubleLine(3, this.color,4.5));
 
         } else{
             this.components.forEach(c => c.draw());

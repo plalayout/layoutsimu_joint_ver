@@ -102,20 +102,59 @@ function canSnapEndpoints(ep1, ep2) {
 }
 
 
-// スナップ候補の種別判定（2026-12-18仕様）
-// 表示階の範囲 n〜n+0.75（n=activeLayer、地上z=0が1階）にある端点が対象。
+// 端点がニュー坂／坂曲線の上部側（高い側）の末端かどうか。
+// 階層間を移動できる唯一の例外接続先（2026-12-20仕様、全階層表示でも同じ）。
+function isSlopeUpperEndpoint(rail, ep) {
+    if (!rail || !ep) return false;
+    if (rail.railType !== 'slopeStr' && rail.railType !== 'slopeCurve') return false;
+    if (typeof rail.getUpperEndpointIndex !== 'function') return false;
+    const upper = rail.getEndpointsZ()[rail.getUpperEndpointIndex()];
+    return !!upper && upper.id === ep.id;
+}
+
+// スナップ候補の種別判定
+// 基本（2026-12-18仕様）: 表示範囲 n〜n+0.75、同じ階接続優先、
+// 下階は位置合わせのみ（本体を挟む場合は findSnapCandidate 側で除外）。
+// 追加（2026-12-20仕様）: 基本的に階層間を移動しない。
+// 下から上への持ち上げ接続は、ニュー坂・坂曲線の上部側末端へ
+// 接続するときだけ例外として許可し、上の階層へ移る。
+// この制限は単階層表示だけでなく全階層表示にも適用する
+// （2026-12-20松岡さん決定: 全階層でも階層跨ぎは制限、末端のみ例外）。
+// 追加（2026-12-20松岡さん指示）: 同じ階層（所属階が同じ）のレールは
+// 接続先レールの高さに合わせる。例: 3/4階のレールを1/4階のレールへ
+// 接続したら接続側が1/4階へ調整される（逆方向も同様）。これは同じ
+// 階層内での高さ合わせであり、階層を跨ぐ移動ではないため、高さ差が
+// その階の範囲（0/4〜3/4、最大3/4）を超える場合は対象にしない。
 // 戻り値: 'connect'（接続） | 'align'（下の階層への位置合わせのみ） | null
-function snapKindForEndpoints(movingEp, targetEp) {
+function snapKindForEndpoints(movingEp, targetEp, targetRail = null, movingRail = null) {
     const mz = movingEp.z ?? 0;
     const tz = targetEp.z ?? 0;
     const span = (typeof LAYER_DISPLAY_SPAN !== 'undefined') ? LAYER_DISPLAY_SPAN : 0.75;
     const inDisplay = activeLayer < 0 ||
         (tz >= activeLayer - 0.01 && tz <= activeLayer + span + 0.01);
-    // 同じ階（z一致）で表示範囲内: 接続（最優先）
-    if (Math.abs(mz - tz) <= 0.01 && inDisplay) return 'connect';
-    // 表示階の範囲内にある端点へ、下から持ち上げて接続
-    // （2階表示中にz=0の新規レールが2階端点へ吸着しない問題への対処）
-    if (activeLayer >= 0 && inDisplay && mz < tz - 0.01) return 'connect';
+    const slopeUpper = isSlopeUpperEndpoint(targetRail, targetEp);
+    const sameFloor = !!(movingRail && targetRail &&
+        typeof movingRail.getFloorZ === 'function' &&
+        typeof targetRail.getFloorZ === 'function' &&
+        movingRail.getFloorZ() === targetRail.getFloorZ());
+    // 同じ高さ: 接続（最優先）。坂の上部側末端は表示範囲の外
+    // （上の階の0/4）でも接続できる。同じ所属階同士は、表示階が
+    // その階でなくても（dim表示でも）接続として扱う。
+    if (Math.abs(mz - tz) <= 0.01 && (inDisplay || slopeUpper || sameFloor)) return 'connect';
+    // 同じ所属階で高さ差がその階の範囲内: 接続として接続側
+    // （移動側）の高さを接続先端点の高さに合わせる。適用側
+    // （単体・グループとも）で dz 分だけ全体を上下させるため、
+    // グループ内の相対高さは保たれる。表示階には依存しない
+    // （2026-12-20修正: 表示階が違うと位置合わせのみになり、
+    // 1/4階のレールを0/4階へ接続しても高さが合わなかった）。
+    if (sameFloor && Math.abs(tz - mz) <= span + 0.01) {
+        return 'connect';
+    }
+    if (mz < tz - 0.01) {
+        // 下から上への持ち上げ接続（全階層・単階層共通で制限）
+        if (slopeUpper) return 'connect';      // 例外: 坂の上部側末端のみ
+        return null; // 階層間を移動しない
+    }
     // 下の階層の端点: 位置合わせのみ（zは変えず接続扱いにしない）
     if (tz < mz - 0.01) return 'align';
     return null;
@@ -150,8 +189,18 @@ function findSnapCandidate(movingList, externalList, excludeRails) {
     movingList.forEach(m => {
         externalList.forEach(t => {
             if (!canSnapEndpoints(m.endpoint, t.endpoint)) return;
-            const kind = snapKindForEndpoints(m.endpoint, t.endpoint);
+            const kind = snapKindForEndpoints(m.endpoint, t.endpoint, t.rail, m.rail);
             if (!kind) return;
+            if (kind === 'connect') {
+                // 高さ調整で最低点が地下（z<0）になる接続は候補にしない。
+                // excludeRails は移動側の集合（単体はそのレール、
+                // グループはグループ全体）なので、グループ内の相対高さを
+                // 保ったまま全体が地下へ入る場合もここで除ける。
+                const dz = (t.endpoint.z ?? 0) - (m.endpoint.z ?? 0);
+                if (Math.abs(dz) > 0.01 &&
+                    [...excludeRails].some(rail =>
+                        rail.getZRange().zMin + dz < -0.01)) return;
+            }
             if (kind === 'align') {
                 const excl = new Set(excludeRails);
                 excl.add(t.rail);
@@ -521,6 +570,13 @@ const menuActions = {
             if (typeof rail.getRailOptions === 'function') {
                 Object.assign(options, rail.getRailOptions());
             }
+            // 坂レールの向きは getRailOptions に含まれないため補完する
+            if (typeof SlopeStraightRail !== 'undefined' && rail instanceof SlopeStraightRail) {
+                options.reversed = rail.reversed;
+            }
+            if (typeof SlopeCurveRail !== 'undefined' && rail instanceof SlopeCurveRail) {
+                options.type = rail.slopeType;
+            }
             
             addRailByType(railType, options);
             drawAll();
@@ -591,7 +647,9 @@ function snapGroupToClosestEndpoint(group, draggedRail) {
         if (candidate.kind === 'connect') {
             const dz = (extEp.z ?? 0) - (groupEp.z ?? 0);
             if (Math.abs(dz) > 0.01) {
-                if (group.some(rail => rail.z + dz < -0.01)) return false;
+                // z<0（地下）になる接続は成立させない。判定は基点zではなく
+                // 最低点で行う（下り坂の低い側が地下に入る場合も含む）。
+                if (group.some(rail => rail.getZRange().zMin + dz < -0.01)) return false;
                 group.forEach(rail => { rail.z += dz; });
             }
         }
@@ -664,6 +722,10 @@ function propagateZ(startRail) {
                     const localZ = ep2.z ?? other.z ?? 0;
                     const newZ = matchedZ - (localZ - other.z);
 
+                    // z<0（地下）になる伝播はしない。そのレールは
+                    // 接続として扱わず、地上配置のままにする。
+                    if (newZ + (other.getZRange().zMin - other.z) < -0.01) continue;
+
                     if (Math.abs(newZ - other.z) > 0.001) {
                         other.z = newZ;
                     }
@@ -706,13 +768,14 @@ function snapToClosestEndpoint(shape) {
     const shapeEndpoint = candidate.moving.endpoint;
     const targetEndpoint = candidate.target.endpoint;
 
-    // 接続の場合の新zを先に計算し、マイナスなら何もせずキャンセル
+    // 接続の場合の新zを先に計算し、最低点が地下（z<0）になるなら
+    // 接続として成立させず何もしない（地上配置のまま置ける）。
     let newZ = shape.z;
     if (candidate.kind === 'connect') {
         const matchedZ = targetEndpoint.z ?? candidate.target.rail.z ?? 0;
         const localZ = shapeEndpoint.z ?? shape.z ?? 0;
         newZ = matchedZ - (localZ - shape.z);
-        if (newZ < -0.01) return;
+        if (newZ + (shape.getZRange().zMin - shape.z) < -0.01) return;
     }
 
     // 角度を合わせる
@@ -727,7 +790,7 @@ function snapToClosestEndpoint(shape) {
 
     // 接続時のみzを設定（位置合わせではzを変えない）
     if (candidate.kind === 'connect') {
-        shape.z = Math.max(0, newZ);
+        shape.z = newZ; // 最低点>=0は上で確認済み
     }
 }
 
@@ -739,6 +802,7 @@ function snapToClosestEndpoint(shape) {
     let lastPinchCenterY = 0;// ピンチ中心の記録用
 
     canvas.addEventListener('dblclick', (e) => {
+        if (projection3D) return; // アイソメ閲覧モードでは削除しない
         const screenX = e.offsetX;
         const screenY = e.offsetY;
         const world = screenToWorld(screenX, screenY);

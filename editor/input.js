@@ -77,6 +77,21 @@ function handlePointerdown(e) {
 
     if (!e.isPrimary) return;
 
+    // アイソメ閲覧モード: 編集はせず、ドラッグはパンとして扱う
+    if (projection3D) {
+        if ((e.pointerType === 'mouse' && e.button === 0) ||
+            e.pointerType === 'touch' || e.pointerType === 'pen') {
+            const rect = canvas.getBoundingClientRect();
+            isPanning = true;
+            dragging = null;
+            draggingGroup = null;
+            startX = e.clientX - rect.left;
+            startY = e.clientY - rect.top;
+            touchStartPos = { x: startX, y: startY };
+        }
+        return;
+    }
+
     longPressState.pointerId = e.pointerId;
     longPressState.pointerType = e.pointerType;
     longPressState.startClientX = e.clientX;
@@ -287,6 +302,13 @@ function handlePointerup(e) {
 
     if (!e.isPrimary) return;
 
+    // アイソメ閲覧モード: タップ編集・メニューは行わない
+    if (projection3D) {
+        isPanning = false;
+        touchStartPos = null;
+        return;
+    }
+
     handlePointerRelease(e);
 
     const rect = canvas.getBoundingClientRect();
@@ -451,6 +473,10 @@ function selectEndpointForProgression(x, y) {
     let closestIndex = -1;
     
     rails.forEach(rail => {
+        // 非表示（上の階に所属）のレールの端点は設置マーカーに選ばない。
+        // dim（下の階に所属だが見えている坂レール等）は選べる。
+        if (typeof getRailLayerVisibility === 'function' &&
+            getRailLayerVisibility(rail) === 'hidden') return;
         const endpoints = rail.getEndpoints();
         endpoints.forEach((ep, index) => {
             const dx = x - ep.x;
@@ -497,7 +523,11 @@ function selectEndpointForProgression(x, y) {
 }
 
 function getLastEndpoint() {
-    if (rails.length === 0) return {x: 0, y: 0, angle: 0, type: 'convex'};
+    if (rails.length === 0) {
+        // 最初の1本は、単階層表示ならその階の0/4、全階層表示なら地上に置く
+        return {x: 0, y: 0, angle: 0, type: 'convex',
+                z: activeLayer >= 0 ? activeLayer : 0};
+    }
     
     let targetRail = railProgression.rail || LastselectedShape || rails.slice(-1)[0];
     const endpoints = targetRail.getEndpoints();
@@ -523,7 +553,8 @@ function getLastEndpoint() {
             id: endpoint.id,
             type: endpoint.type,
             placeFromEnd: true,
-            z: endpoint.z ?? targetRail.z ?? 0 
+            z: endpoint.z ?? targetRail.z ?? 0,
+            sourceRail: targetRail
         };
     }
     
@@ -535,7 +566,8 @@ function getLastEndpoint() {
         id: endpoint.id,
         type: endpoint.type,
         placeFromEnd: false,
-        z: endpoint.z ?? targetRail.z ?? 0 
+        z: endpoint.z ?? targetRail.z ?? 0,
+        sourceRail: targetRail
     };
 }
 
@@ -774,13 +806,33 @@ function addRailCommon(rail, lastEndpoint, options = {}) {
     }
     adjustRailPlacement(rail, lastEndpoint);
    
-    // z伝播：接続先端点のz値から新レールのzを設定
+    // 新規レールの追加階（2026-12-20仕様）
+    // 全階層表示: 設置マーカー（接続先端点）の続きとして、その高さに置く。
+    // 単階層表示: その階の0/4（最低点＝表示階の基底z）に置くのが基本。
+    //   ただしマーカーが表示階の範囲（0/4〜3/4）内にある場合は同階の
+    //   続きとして接続し（坂曲線の1/4刻みの継続を含む）、
+    //   ニュー坂・坂曲線の上部側末端がマーカーの場合は例外として
+    //   その末端の高さ（上の階層）へ接続する。
     const matchedZ = lastEndpoint.z ?? (railProgression.rail?.z ?? 0);
     const newEps = rail.getEndpoints();
     const connectingEp = lastEndpoint.placeFromEnd ? newEps[1] : newEps[0];
     const localZ = connectingEp?.z ?? rail.z ?? 0;
     const newZ = matchedZ - (localZ - rail.z);
-    rail.z = Math.max(0, newZ);
+    rail.z = newZ;
+    if (activeLayer >= 0) {
+        const span = (typeof LAYER_DISPLAY_SPAN !== 'undefined') ? LAYER_DISPLAY_SPAN : 0.75;
+        const markerInFloor = matchedZ >= activeLayer - 0.01 &&
+                              matchedZ <= activeLayer + span + 0.01;
+        const slopeUpperMarker = typeof isSlopeUpperEndpoint === 'function' &&
+            isSlopeUpperEndpoint(lastEndpoint.sourceRail, lastEndpoint);
+        if (!markerInFloor && !slopeUpperMarker) {
+            // 表示階の0/4に置く（最低点を基底zに合わせる）
+            rail.z += activeLayer - rail.getZRange().zMin;
+        }
+    }
+    // z<0（地下）へ降りる配置は接続として成立させず、
+    // 最低点が地上（z=0）に来る地上配置として置く。
+    rail.clampAboveGround();
     
     // 配置前の状態を保存
     const prevRail = railProgression.rail;

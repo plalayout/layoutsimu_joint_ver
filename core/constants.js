@@ -49,15 +49,17 @@ const scaleFactor = 1.1;
         const JOINT_LENGTH = 4;
         let useDetailedEndpoints = true; // 詳細端点表示の切替（初期値: true = 詳細）
 
-        // 簡易アイソメトリック投影設定（斜投影・回転なし）
-        // 平面座標はそのまま、高さzの分だけ一定ベクトルずらす。
-        // 1層（66mm）あたり仰角60°方向（右上）へ LAYER_HEIGHT 分ずらす。
-        // ワールド座標は +y が画面上方向のため、ずらしは (+dx, +dy)。
-        const LAYER_HEIGHT = Math.round(RAIL_LENGTH * 66 / 216); // 1層の高さ（66mm相当）
-        const PROJ_ANGLE = Math.PI / 3; // 投影方向の仰角60°
-        const PROJ_DX_PER_LAYER = LAYER_HEIGHT * Math.cos(PROJ_ANGLE); // 1層あたりのxずらし
-        const PROJ_DY_PER_LAYER = LAYER_HEIGHT * Math.sin(PROJ_ANGLE); // 1層あたりのyずらし
-        let projection3D = false;
+        // 真120°アイソメトリック投影設定（試作）
+        // 平面をZ軸まわりに回転（45°刻み・8方向）してから、
+        // 3軸が120°ずつ開く投影で描く。鉛直は真下に降り、
+        // 平面の円は短径/長径=1/√3 の楕円になる。
+        // ワールド座標は +x=東、+y=北、+z=上（層単位）。
+        // 回転0°では北東から見た向き（東=右下30°、北=左下30°、上=真上）。
+        const LAYER_HEIGHT = Math.round(RAIL_LENGTH * 66 / 216); // 1層の高さ（66mm相当、ワールド単位）
+        const ISO_COS30 = Math.cos(Math.PI / 6); // cos30°
+        const ISO_SIN30 = Math.sin(Math.PI / 6); // sin30° = 0.5
+        let projection3D = false; // true=アイソメ閲覧モード（編集は2Dのみ）
+        let isoRotationStep = 0;  // Z軸回転 0〜7（45°刻み）
         let activeLayer = -1;  // -1=全階表示、0=1階(z=0)、1=2階(z=1)... 値は表示階の基準z
 
         // デバッグログ設定
@@ -77,6 +79,8 @@ const scaleFactor = 1.1;
             HALF_STRAIGHT: { base: 'lightblue', highlight: 'lightcyan' },
             DOUBLE_STRAIGHT: { base: 'navy', highlight: 'royalblue' },
             CURVE: { base: 'pink', highlight: 'lightpink' },
+            // 坂曲線: 直線の青(deepskyblue=#00bfff)より若干濃い青(dodgerblue)
+            SLOPE_CURVE: { base: '#1e90ff', highlight: 'deepskyblue' },
             DOUBLE_CURVE: { base: 'violet', highlight: 'plum' },
             OUTER_CURVE: { base: 'purple', highlight: 'mediumorchid' },
             SLIDE: { base: 'pink', highlight: 'lightpink' },

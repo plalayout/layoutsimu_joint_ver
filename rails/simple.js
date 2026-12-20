@@ -198,6 +198,59 @@ class SlopeStraightRail extends StraightRail {
         return eps;
     }
 
+    // 上部側（高い側）の端点インデックス
+    getUpperEndpointIndex() {
+        return this.slopeDelta > 0 ? 1 : 0;
+    }
+
+    // 表裏切替で坂の向きを反転する。最低点（所属階の基準）は保つため、
+    // 基点zは反転後の最低点が同じになるよう調整する。
+    toggleReverse() {
+        const zMin = this.getZRange().zMin;
+        this.reversed = !this.reversed;
+        this.slopeDelta = this.reversed ? -1.0 : 1.0;
+        this.z = zMin - Math.min(0, this.slopeDelta);
+    }
+
+    // 平面図（2D）描画: 上り方向が分かるよう、二等辺三角形マーカーと
+    // 「up」表記を描く（2026-12-20決定「▶up▶上」）。
+    // 三角形の頂点は上り方向を向き、回転・表裏（reversed）に追随する。
+    draw() {
+        super.draw();
+        this.drawUpMarkerPlan();
+    }
+
+    drawUpMarkerPlan() {
+        const dir = this.slopeDelta > 0 ? 1 : -1; // ローカル+y方向が上りなら+1
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.rotate(this.angle * Math.PI / 180);
+        ctx.fillStyle = 'rgba(255,255,255,0.92)';
+        ctx.strokeStyle = 'rgba(120,53,0,0.9)';
+        ctx.lineWidth = 1;
+        // 二等辺三角形2つ（頂点が上り方向、中心線上の1/3・2/3位置）
+        [this.length / 3, this.length * 2 / 3].forEach(cy => {
+            ctx.beginPath();
+            ctx.moveTo(0, cy + dir * 9);       // 頂点（上り側）
+            ctx.lineTo(-6, cy - dir * 6);      // 底辺左
+            ctx.lineTo(6, cy - dir * 6);       // 底辺右
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+        });
+        // 「up」表記（中央）。ワールド座標はy反転しているため文字だけ戻す。
+        // 上りがローカル-y方向のときは文字も180°回して上り側を向ける。
+        ctx.translate(0, this.length / 2);
+        ctx.scale(1, -1);
+        if (dir < 0) ctx.rotate(Math.PI);
+        ctx.fillStyle = 'rgba(120,53,0,0.95)';
+        ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('up', 0, 0);
+        ctx.restore();
+    }
+
     toShortcut() {
         return this.reversed ? 'GSv' : 'GS.';
     }
@@ -544,17 +597,22 @@ class Curve extends SimpleRail {
 }
 
 // ========== 坂曲線レール ==========
+// R-18坂曲線: 1本で1/4層(16.5mm)上り下りし、4本で1層(66mm)になる。
+// 上部側の端にはミニ橋脚(J-15、1/4高さ)に相当する付属部が
+// レール自体に付いているため、上端ジョイントでは1/4層分の
+// 橋脚パーツは不要。付属部はレール側構造として扱い、
+// 平面図・アイソメ図の両方で描画して通常曲線と区別する。
 class SlopeCurveRail extends Curve {
     constructor(x, y, id, type = 'B', options = {}) {
-        super(x, y, id, 'left', RAIL_LENGTH, 45, {
-            ...options,
-            color: options.color || '#20B2AA',
-            highlightColor: options.highlightColor || '#48D1CC',
-        });
+        super(x, y, id, options.direction || 'left', RAIL_LENGTH, 45);
         this.railType = 'slopeCurve';
         this.slopeType = type;  // 'A'=下り -0.25, 'B'=上り +0.25
         this.slopeDelta = (type === 'A') ? -0.25 : 0.25;
         this.canToggleType = true;
+        // 色: 直線の青より若干濃い青(Curveのコンストラクタが
+        // 曲線色で上書きするため、ここで改めて指定する)
+        this.color = options.color || COLORS.SLOPE_CURVE.base;
+        this.highlightColor = options.highlightColor || COLORS.SLOPE_CURVE.highlight;
     }
 
     getEndpoints() {
@@ -562,6 +620,59 @@ class SlopeCurveRail extends Curve {
         eps[0].z = this.z;
         eps[1].z = this.z + this.slopeDelta;
         return eps;
+    }
+
+    // 上部側(高い側)の端点インデックス。付属部はこの端にある。
+    // 'B'(上り)は終点側、'A'(下り)は起点側が上部になる。
+    getUpperEndpointIndex() {
+        return this.slopeDelta > 0 ? 1 : 0;
+    }
+
+    // 平面図(2D)描画: レール本体の下に、ミニ橋脚相当の付属部の
+    // 平面形状(ジョイント両脇の脚部+横材)を描いて通常曲線と区別する。
+    // 脚部はレール幅の外側にはみ出すため、リアル描画モードでも見える。
+    // ブロック(付属部)の中心はジョイントの中心に一致させる。
+    // 回転・表裏(direction)・A/Bタイプに追随する。
+    // drawAll の平面図経路では、他レールと重なったときに付属部が
+    // 下に描かれるよう、先に付属部だけを描く2パス方式を使うため、
+    // その場合は skipAttachment=true で本体のみ描く。
+    draw(skipAttachment = false) {
+        if (!skipAttachment) this.drawAttachmentPlan();
+        super.draw();
+    }
+
+    drawAttachmentPlan() {
+        const ep = this.getEndpoints()[this.getUpperEndpointIndex()];
+        const a = (ep.angle || 0) * Math.PI / 180;
+        // 端点での進行方向(起点→終点)と、その直交方向
+        const tx = -Math.sin(a), ty = Math.cos(a);
+        const nx = ty, ny = -tx;
+        // ブロック(付属部)の中心はジョイントの中心に一致させる
+        const cx = ep.x;
+        const cy = ep.y;
+        // ローカル座標(横u, 縦v)からワールド座標へ
+        const pt = (u, v) => ({ x: cx + nx * u + tx * v, y: cy + ny * u + ty * v });
+        const polygon = (corners) => {
+            ctx.beginPath();
+            corners.forEach((c, i) => {
+                const p = pt(c[0], c[1]);
+                if (i === 0) ctx.moveTo(p.x, p.y);
+                else ctx.lineTo(p.x, p.y);
+            });
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+        };
+        ctx.save();
+        ctx.fillStyle = this.color;
+        ctx.strokeStyle = 'rgba(0,32,80,0.85)';
+        ctx.lineWidth = 1;
+        // 横材(レールの下を横切る部分。両端は脚部に隠れる)
+        polygon([[-15, -3], [15, -3], [15, 3], [-15, 3]]);
+        // 両脇の脚部(中心±11、横8×縦10。橋脚柱の配置と揃える)
+        polygon([[7, -5], [15, -5], [15, 5], [7, 5]]);
+        polygon([[-15, -5], [-7, -5], [-7, 5], [-15, 5]]);
+        ctx.restore();
     }
 
     toShortcut() {

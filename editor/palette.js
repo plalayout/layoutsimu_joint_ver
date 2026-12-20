@@ -359,7 +359,10 @@ function addRailByType(railType, options = {}) {
         if (isPositionMode) {
             // 座標指定モード: 直接角度を設定
             rail.angle = options.angle;
-            rail.z = options.z ?? 0; 
+            rail.z = options.z ?? 0;
+            // 保存データにz<0が含まれていても地下には置かず、
+            // 最低点が地上（z=0）に来るよう持ち上げて読み込む。
+            rail.clampAboveGround();
 
             if (rail._dirty !== undefined) rail._dirty = true;
             

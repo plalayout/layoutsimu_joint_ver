@@ -283,11 +283,39 @@ document.querySelectorAll('.fs-tab').forEach(tab => {
     });
 });
 
-// 投影切替
-document.getElementById('toggleProjection').addEventListener('click', () => {
-    projection3D = !projection3D;
+// アイソメ表示切替と45°刻み回転（閲覧のみ、編集は2D）
+// 回転ステップ0〜7に対する「見る方位」。0=北東から、ステップ増加で時計回りに回る。
+const ISO_VIEW_DIRECTIONS = ['北東', '東', '南東', '南', '南西', '西', '北西', '北'];
+
+function updateIsoUI() {
     const btn = document.getElementById('toggleProjection');
     btn.classList.toggle('active', projection3D);
+    const dir = document.getElementById('iso-direction');
+    dir.textContent = ISO_VIEW_DIRECTIONS[isoRotationStep];
+    dir.title = `アイソメ表示方向: ${ISO_VIEW_DIRECTIONS[isoRotationStep]}から（回転${isoRotationStep * 45}°）`;
+    document.getElementById('iso-rotate-left').disabled = !projection3D;
+    document.getElementById('iso-rotate-right').disabled = !projection3D;
+}
+
+document.getElementById('toggleProjection').addEventListener('click', () => {
+    // 表示中心のワールド位置を保ったまま2D/アイソメを切り替える
+    setProjection3D(!projection3D);
+    if (projection3D) closeFsMenu(); // 編集メニューは閲覧モードでは閉じる
+    updateIsoUI();
+    drawAll();
+});
+
+document.getElementById('iso-rotate-left').addEventListener('click', () => {
+    if (!projection3D) return;
+    rotateIsoView(1); // 表示中の図の中心を回転中心にする
+    updateIsoUI();
+    drawAll();
+});
+
+document.getElementById('iso-rotate-right').addEventListener('click', () => {
+    if (!projection3D) return;
+    rotateIsoView(-1); // 表示中の図の中心を回転中心にする
+    updateIsoUI();
     drawAll();
 });
 
@@ -330,4 +358,5 @@ document.getElementById('layer-down').addEventListener('click', () => {
 
 // 初期構築
 buildFsLegend();
+updateIsoUI();
 
