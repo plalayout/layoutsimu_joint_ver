@@ -213,11 +213,16 @@ function drawLayerLinkIcon(x, y, dir, floor) {
 // ========================================
 // 真120°アイソメトリック投影（試作）
 // 手順: 平面座標をZ軸まわりに isoRotationStep*45° 回転し、
-//   screenX = (a - b) * cos30°
+//   screenX = (b - a) * cos30°
 //   screenY = -(a + b) * sin30° + z * LAYER_HEIGHT   （+yが画面上方向）
-// で投影する。回転0°では東軸=(+cos30,-sin30)、北軸=(-cos30,-sin30)、
+// で投影する。回転0°では東軸(+x)=(-cos30,-sin30)、北軸(+y)=(+cos30,-sin30)、
 // 鉛直軸=(0,+1) で、3軸は等長・互いに120°。鉛直の水平ずれは0、
 // 平面の円は短径/長径=1/√3 の楕円になる。
+// screenX の符号に注意: 2D表示は +x が右・+y が上（反時計回りが正）で、
+// アイソメでも平面の向き（符号付き面積）が保たれる必要がある。
+// (a - b) とすると東軸が右下・北軸が左下になり、2D図に対して
+// 鏡像反転してしまう（2026-12-21報告・修正）。視線は手前方向
+// (a + b) が増える側（回転0°では北東）からで、深度キーもその向き。
 // projection3D がOFFのときは恒等変換（2D編集表示は従来通り）。
 // ========================================
 function isoRotatePlan(x, y) {
@@ -230,7 +235,7 @@ function projectPoint(x, y, z) {
     if (!projection3D) return { x, y };
     const { a, b } = isoRotatePlan(x, y);
     return {
-        x: (a - b) * ISO_COS30,
+        x: (b - a) * ISO_COS30,
         y: -(a + b) * ISO_SIN30 + (z || 0) * LAYER_HEIGHT
     };
 }
@@ -258,11 +263,11 @@ function viewCenterProjected() {
 // 投影座標を地上（z=0）のワールド位置へ逆投影する
 function unprojectGround(px, py) {
     if (!projection3D) return { x: px, y: py };
-    // px = (a - b) * cos30, py = -(a + b) * sin30 (z=0)
-    const diff = px / ISO_COS30;   // a - b
+    // px = (b - a) * cos30, py = -(a + b) * sin30 (z=0)
+    const diff = px / ISO_COS30;   // b - a
     const sum = -py / ISO_SIN30;   // a + b
-    const a = (sum + diff) / 2;
-    const b = (sum - diff) / 2;
+    const a = (sum - diff) / 2;
+    const b = (sum + diff) / 2;
     // isoRotatePlan の逆回転
     const theta = isoRotationStep * Math.PI / 4;
     const cos = Math.cos(theta), sin = Math.sin(theta);
