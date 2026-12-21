@@ -66,6 +66,12 @@
                 font-size: 15px;
                 min-width: 90px;
             }
+
+            /* セグメントも列幅（90px）に合わせる。基本規則より後段で
+               上書きされないようセレクタを強くする。 */
+            #zoom-controls #projection-segment {
+                width: 90px;
+            }
             
             .button-group {
                 gap: 8px;
@@ -609,6 +615,7 @@
     bottom: 8px;
     display: flex;
     flex-direction: column;
+    align-items: flex-end;
     gap: 4px;
     z-index: 10;
 }
@@ -628,9 +635,45 @@
     cursor: default;
 }
 
-#toggleProjection.active {
-    background: rgba(100,180,255,0.90);
+/* 「立体｜平面」セグメント表示。現在表示している方を濃色、
+   されていない側を薄墨で示す（2026-12-21決定）。 */
+#projection-segment {
+    display: flex;
+    /* 列の他ボタンは全体の button 規則で min-width:80px（横長画面では
+       90px）になるため、セグメントも同じ幅にして右端を揃える。 */
+    width: 80px;
+    height: 36px;
+    flex-shrink: 0;
+    border: 1px solid #aaa;
+    border-radius: 6px;
+    overflow: hidden;
+    background: rgba(255,255,255,0.85);
+}
+
+#zoom-controls #projection-segment button {
+    flex: 1 1 0;
+    width: auto;
+    height: auto;
+    /* 全体の button 規則（min-width:80px／横長90px、padding付き）が
+       効くと2ボタンが枠からはみ出し、右側が overflow:hidden で
+       切れて押せなくなるため、ここで打ち消す。 */
+    min-width: 0;
+    padding: 0;
+    font-size: 13px;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: #aaa; /* 薄墨 */
+}
+
+#zoom-controls #projection-segment button + button {
+    border-left: 1px solid #aaa;
+}
+
+#zoom-controls #projection-segment button.active {
+    background: rgba(60,60,60,0.92); /* 濃色 */
     color: #fff;
+    font-weight: bold;
 }
 
 #iso-direction {

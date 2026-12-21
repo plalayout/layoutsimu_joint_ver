@@ -16,10 +16,13 @@
             <button id="layer-up">▲</button>
             <button id="layer-display" title="全階表示中">全</button>
             <button id="layer-down">▼</button>
-            <button id="toggleProjection" title="アイソメ表示切替（閲覧のみ、編集は2D）">ISO</button>
-            <button id="iso-rotate-left" title="アイソメ回転 左45°">⟲</button>
-            <button id="iso-direction" title="アイソメ表示方向（見る方位）" disabled>南</button>
-            <button id="iso-rotate-right" title="アイソメ回転 右45°">⟳</button>
+            <div id="projection-segment" role="group" aria-label="表示切替">
+                <button id="projection-3d" title="押すと立体表示に切替" aria-pressed="false">立体</button>
+                <button id="projection-2d" class="active" title="平面表示中（編集は平面表示で）" aria-pressed="true">平面</button>
+            </div>
+            <button id="iso-rotate-left" title="立体回転 左45°">⟲</button>
+            <button id="iso-direction" title="立体表示方向（見る方位）" disabled>南</button>
+            <button id="iso-rotate-right" title="立体回転 右45°">⟳</button>
             <button id="zoom-in">＋</button>
             <button id="zoom-out">－</button>
             <button id="btn-undo" data-history-action="undo" title="元に戻す (Ctrl+Z)" disabled>↶</button>
@@ -249,10 +252,10 @@
             <button id="addRSlide" data-rail="slide" data-reversed="true">S字(R)</button>
         </div>
         <div class="button-group">
-            <button id="addSlopeStr" data-rail="slopeStr" data-reversed="false">ニュー坂</button>
-            <button id="addSlopeStrR" data-rail="slopeStr" data-reversed="true">ニュー坂(裏)</button>
-            <button id="addSlopeCurveB" data-rail="slopeCurve" data-type="B">坂曲B(上)</button>
-            <button id="addSlopeCurveA" data-rail="slopeCurve" data-type="A">坂曲A(下)</button>
+            <button id="addSlopeStr" data-rail="slopeStr" data-slope-direction="up">ニュー坂(上り)</button>
+            <button id="addSlopeStrR" data-rail="slopeStr" data-slope-direction="down">ニュー坂(下り)</button>
+            <button id="addSlopeCurveB" data-rail="slopeCurve" data-slope-direction="up">坂曲(上り)</button>
+            <button id="addSlopeCurveA" data-rail="slopeCurve" data-slope-direction="down">坂曲(下り)</button>
         </div>
 
         <div class="button-group">

@@ -235,7 +235,7 @@ function executeShortcutBuffer(input) {
             
             while (i < input.length && input[i] !== '@') {
                 // 分岐記号 [n] の検出
-                let epsIndex = 1; // デフォルトはeps1
+                let epsIndex = null; // 無印=eps[0]（凹）入口の通常進行
                 if (input[i] === '[') {
                     const closeBracket = input.indexOf(']', i);
                     if (closeBracket !== -1) {
@@ -289,7 +289,7 @@ function executeShortcutBuffer(input) {
         } else {
             // 通常の連続配置モード
             // 分岐記号 [n] の検出
-            let epsIndex = 1;
+            let epsIndex = null; // 無印=eps[0]（凹）入口の通常進行
             if (input[i] === '[') {
                 const closeBracket = input.indexOf(']', i);
                 if (closeBracket !== -1) {
@@ -329,9 +329,33 @@ function executeShortcutBuffer(input) {
     drawAll();
 }
 
-// epsIndexを指定してレールを配置（eps1以外の分岐先対応）
+// epsIndexを指定してレールを配置
+// 無印(null): eps[0]（凹）入口の通常進行。現在の進行状態のまま置く。
+// [1]: eps[1]（凸）入口の逆進行配置。保存側は入口がeps[1]の
+//   レールに一律[1]を付けるため、無印と区別して復号する。
+//   進行状態が凹マーカー（isReversed）でない場合は、直前レールの
+//   eps[0]（凹）を接続先とする凹進行へ切り替えてから置く。
+//   既に凹進行中（凹凹レール等の後）なら現在のマーカーを保つ。
+//   ただしeps[1]自体が凹のレール（旗N/Nb、Qc、Jc、Uターン）は
+//   凸マーカーからの通常配置でeps[1]入口になるため切り替えない。
+// [2]以降: 分岐先対応。直前レールのその端点を接続先にする。
 function placeRailWithEps(candidate, sc, epsIndex, extraOptions = {}) {
-    if (epsIndex !== 1) {
+    if (epsIndex === 1) {
+        const entryIsConcave = ['N', 'Nb', 'Qc', 'Jc', 'PUu', 'PUv'].includes(candidate);
+        if (!entryIsConcave && !railProgression.isReversed && railProgression.rail) {
+            railProgression.endpointIndex = 0;
+            railProgression.isReversed = true;
+        }
+        if (candidate === 'J') {
+            addJointRail(railProgression.isReversed);
+        } else if (candidate === 'Jv') {
+            addJointRail(true);  // Jv → 凸凸
+        } else if (candidate === 'Jc') {
+            addJointRail(false); // Jc → 凹凹
+        } else {
+            addRailByType(sc.type, { ...(sc.options || {}), ...extraOptions });
+        }
+    } else if (epsIndex !== null) {
         // eps1以外への接続：railProgressionのendpointIndexを変更
         const savedIndex = railProgression.endpointIndex;
         railProgression.endpointIndex = epsIndex;

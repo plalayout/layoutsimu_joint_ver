@@ -355,11 +355,11 @@ class Slide extends SimpleRail {
             toggleReverse() {
 			
 			this.slide = -this.slide;
-			
+			this.isReversed = this.slide < 0;
 			}
 			
 			getRailOptions() {
-				return {reversed: this.isReversed
+				return {reversed: this.slide < 0
 				};
 			}
 			
@@ -615,6 +615,11 @@ class SlopeCurveRail extends Curve {
         this.slopeType = type;  // 'A'=下り -0.25, 'B'=上り +0.25
         this.slopeDelta = (type === 'A') ? -0.25 : 0.25;
         this.canToggleType = true;
+        // 坂曲線は凹→凸で見れば左カーブしか存在しないため
+        // 表裏切替は無効（CurveのcanToggleReverseを打ち消す）。
+        // 既存データの右カーブは読込互換のため保持するが、
+        // 切替操作では変更できない。
+        this.canToggleReverse = false;
         // 色: 直線の青より若干濃い青(Curveのコンストラクタが
         // 曲線色で上書きするため、ここで改めて指定する)
         this.color = options.color || COLORS.SLOPE_CURVE.base;
@@ -679,6 +684,11 @@ class SlopeCurveRail extends Curve {
         polygon([[7, -5], [15, -5], [15, 5], [7, 5]]);
         polygon([[-15, -5], [-7, -5], [-7, 5], [-15, 5]]);
         ctx.restore();
+    }
+
+    // 表裏切替は無効（左カーブ固定）。メニュー実行経路から
+    // 直接呼ばれても方向を変えない。
+    toggleReverse() {
     }
 
     toShortcut() {

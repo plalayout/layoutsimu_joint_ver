@@ -184,14 +184,43 @@ function addRailByType(railType, options = {}) {
             break;
 
         // ===== スロープ =====    
-        case 'slopeStr':
-            rail = new SlopeStraightRail(lastEndpoint.x, lastEndpoint.y, id, options);
+        case 'slopeStr': {
+            // ボタン指定は進行方向基準の上り／下り。凹端点へ接続する
+            // 場合は接続端が終点側になり表裏の意味が反転するため、
+            // 凹凸に合わせて reversed を自動決定する。
+            // 座標指定・ショートカット等の reversed 指定は従来どおり。
+            const slopeOptions = { ...options };
+            if (!isPositionMode && options.slopeDirection) {
+                slopeOptions.reversed =
+                    (options.slopeDirection === 'down') !== !!lastEndpoint.placeFromEnd;
+            }
+            rail = new SlopeStraightRail(lastEndpoint.x, lastEndpoint.y, id, slopeOptions);
             break;
+        }
 
-        case 'slopeCurve':
-            const slopeCurveType = options.type || 'B';
-            rail = new SlopeCurveRail(lastEndpoint.x, lastEndpoint.y, id, slopeCurveType, options);
+        case 'slopeCurve': {
+            // ボタン指定は進行方向基準の上り／下り。坂曲線は
+            // 凹→凸で見れば左カーブしか存在しないため、左右は
+            // 左固定とし、凹凸に合わせてA/Bだけを自動決定する。
+            // 凸マーカーから上り=GCB、下り=GCA。凹マーカーから
+            // 上り=[1]GCA、下り=[1]GCB（凸入口の逆進行配置）。
+            // 凹側へ伸ばす螺旋は進行方向で見ると凸側と逆向きに
+            // 曲がるのが実物どおり。
+            // 座標指定・ショートカット等のtype指定は従来どおり。
+            // 既存データの右カーブ(direction指定)は読込互換のため
+            // そのまま保持するが、新規の接続追加では左に固定する。
+            const slopeCurveOptions = { ...options };
+            let slopeCurveType = options.type || 'B';
+            if (!isPositionMode && options.slopeDirection) {
+                const up = options.slopeDirection === 'up';
+                slopeCurveOptions.direction = 'left';
+                slopeCurveType = lastEndpoint.placeFromEnd
+                    ? (up ? 'A' : 'B')
+                    : (up ? 'B' : 'A');
+            }
+            rail = new SlopeCurveRail(lastEndpoint.x, lastEndpoint.y, id, slopeCurveType, slopeCurveOptions);
             break;
+        }
 
         case 'slide':
             const slideOffset = options.reversed ? -D_TRACK_WIDTH : D_TRACK_WIDTH;
