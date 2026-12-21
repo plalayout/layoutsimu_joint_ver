@@ -982,6 +982,7 @@ class R30TrianglePointRail extends ComplexRail {
         curve1.angle = base;
         curve1.turnAngle = 90;
         curve1.color = this.color;
+        curve1.highlightColor = 'lightpink'; // 従来色を維持（標準カーブ同色化の影響を受けない）
             
         // 2本目: 導入直線 
         const straight1 = new StraightRail(this.x, this.y, this.id + '-2', this.TRI_P_A * RAIL_LENGTH);
@@ -993,6 +994,7 @@ class R30TrianglePointRail extends ComplexRail {
         const curve3 = new Curve(startCurve1.x, startCurve1.y, this.id + '-3', dir2);
         curve3.angle = base;
         curve3.color = this.color;
+        curve3.highlightColor = 'lightpink'; // 従来色を維持
 
         // 4本目: 直線第三のジョイント
         const endCurve1 = curve3.getEndpoints()[1];
@@ -1004,6 +1006,7 @@ class R30TrianglePointRail extends ComplexRail {
         const curve5 = new Curve(endCurve1.x, endCurve1.y, this.id + '-5', dir2);
         curve5.angle = reversedegAngle(endCurve1.angle);
         curve5.color = this.color;
+        curve5.highlightColor = 'lightpink'; // 従来色を維持
 
         // 6本目
         const mainCurveEnd = curve1.getEndpoints()[1];
@@ -1171,6 +1174,7 @@ class CrossPointRail extends ComplexRail {
 		curve1.turnAngle = 90;
 		curve1.radius = RAIL_LENGTH/2;
 		curve1.color = this.color;
+		curve1.highlightColor = 'lightpink'; // 従来色を維持（標準カーブ同色化の影響を受けない）
         
         // カーブ2: 2本目起点 → 1本目終点へ（半径40、90度右カーブ）
         const curve2 = new Curve(this.x + offset2X, this.y + offset2Y, this.id + '-C2', dir);
@@ -1178,6 +1182,7 @@ class CrossPointRail extends ComplexRail {
 		curve2.turnAngle = 90;
 		curve2.radius = RAIL_LENGTH/2;
         curve2.color = this.color;
+        curve2.highlightColor = 'lightpink'; // 従来色を維持
 		
         // カーブ3: 3本目起点 → 2本目終点へ（半径40、90度左カーブ）
         const curve3 = new Curve(this.x, this.y, this.id + '-C3', dir, RAIL_LENGTH/2);
@@ -1185,6 +1190,7 @@ class CrossPointRail extends ComplexRail {
 		curve3.turnAngle = 90;
 		curve3.radius = RAIL_LENGTH/2;
 		curve3.color = this.color;
+		curve3.highlightColor = 'lightpink'; // 従来色を維持
 		curve3.isTrack = false; // 構造材（走行路ではない）
 		
 		const { x: offset3X, y: offset3Y } = rotatePoint(0, RAIL_LENGTH, angleRad);
@@ -1195,6 +1201,7 @@ class CrossPointRail extends ComplexRail {
 		curve4.turnAngle = 90;
 		curve4.radius = RAIL_LENGTH/2;
         curve4.color = this.color;
+        curve4.highlightColor = 'lightpink'; // 従来色を維持
 		curve4.isTrack = false; // 構造材（走行路ではない）
        
         this.components.push(straight1, straight2, curve1, curve2,curve3,curve4);

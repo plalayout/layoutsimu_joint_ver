@@ -140,8 +140,13 @@ function handlePointerdown(e) {
             for (const rail of rails) {
                 if (rail instanceof ZeroLengthRailBase && rail.hitTestFlag(cssX, cssY)) {
                     const newLabel = prompt('ラベルを入力:', rail.label);
-                    if (newLabel !== null) {
+                    if (newLabel !== null && newLabel !== rail.label) {
+                        const historyToken = (typeof historyBeginSnapshot === 'function')
+                            ? historyBeginSnapshot() : null;
                         rail.label = newLabel;
+                        if (typeof historyCommitSnapshot === 'function') {
+                            historyCommitSnapshot(historyToken);
+                        }
                         drawAll();
                     }
                     flagEdited = true;
@@ -149,12 +154,17 @@ function handlePointerdown(e) {
                 }
             }
             if (!flagEdited) {
+                const historyToken = (typeof historyBeginSnapshot === 'function')
+                    ? historyBeginSnapshot() : null;
                 rails.forEach((rect, index) => {
                     if (rect.contains(world.x, world.y)) {
                         rails.splice(index, 1);
-                        drawAll();
                     }
                 });
+                if (typeof historyCommitSnapshot === 'function') {
+                    historyCommitSnapshot(historyToken);
+                }
+                drawAll();
             }
             lastTouchTime = 0;
             return;
@@ -219,6 +229,9 @@ function startDragOrPan(cssX, cssY) {
         isPanning = true;
         startX = cssX;
         startY = cssY;
+    } else if (typeof historyBeginSnapshot === 'function') {
+        // ドラッグ1回＝1履歴。動かさず離した場合は確定時に破棄される
+        dragHistoryToken = historyBeginSnapshot();
     }
 }
 
@@ -388,6 +401,10 @@ function finishDragOrPan() {
         dragging = null;
         draggingGroup = null;
         ghostOffset = null;
+        if (typeof historyCommitSnapshot === 'function') {
+            historyCommitSnapshot(dragHistoryToken);
+        }
+        dragHistoryToken = null;
     }
     isPanning = false;
     drawAll();
@@ -409,6 +426,10 @@ canvas.addEventListener('pointerup', handlePointerup);   // 関数名も変更�
 canvas.addEventListener('pointercancel', (e) => {
     activePointers.delete(e.pointerId);
     if (activePointers.size < 2) lastTouchDistance = 0;
+    if (dragging && typeof historyCommitSnapshot === 'function') {
+        historyCommitSnapshot(dragHistoryToken);
+        dragHistoryToken = null;
+    }
     handlePointerRelease(e);
 });
 canvas.addEventListener('lostpointercapture', resetLongPressState);
@@ -799,6 +820,8 @@ function updateProgressionAfterAdd(addedRail, wasPlacedFromEnd) {
 }
 
 function addRailCommon(rail, lastEndpoint, options = {}) {
+    const historyBeforeMarker = (typeof historyCaptureMarker === 'function')
+        ? historyCaptureMarker() : null;
     const { setAngle = true } = options;
     if (setAngle) {
         rail.angle = lastEndpoint.angle;
@@ -851,7 +874,10 @@ function addRailCommon(rail, lastEndpoint, options = {}) {
         } : null,
         isReversed: prevIsReversed
     });
-    
+
+    if (typeof historyRecordAdd === 'function') {
+        historyRecordAdd(rail, historyBeforeMarker);
+    }
     drawAll();
 }
 

@@ -192,8 +192,8 @@ function updateNearbyRailsCache() {
 const FS_LEGEND_CATS = {
     basic: [
         { label: '直線',    color: 'deepskyblue', action: () => addRailByType('straight') },
-        { label: '右カーブ', color: 'pink',        action: () => addRailByType('curve', { direction: 'right' }) },
-        { label: '左カーブ', color: 'pink',        action: () => addRailByType('curve', { direction: 'left' }) },
+        { label: '右カーブ', color: 'deepskyblue',        action: () => addRailByType('curve', { direction: 'right' }) },
+        { label: '左カーブ', color: 'deepskyblue',        action: () => addRailByType('curve', { direction: 'left' }) },
         { sep: true },
         { label: '1/2',     color: 'deepskyblue', action: () => addRailByType('halfStraight') },
         { label: '倍直線',  color: 'deepskyblue', action: () => addRailByType('doubleStraight') },
@@ -284,15 +284,18 @@ document.querySelectorAll('.fs-tab').forEach(tab => {
 });
 
 // アイソメ表示切替と45°刻み回転（閲覧のみ、編集は2D）
-// 回転ステップ0〜7に対する「見る方位」。0=北東から、ステップ増加で時計回りに回る。
-const ISO_VIEW_DIRECTIONS = ['北東', '東', '南東', '南', '南西', '西', '北西', '北'];
+// 回転は11°ずらし＋45°刻み。方位表示は、初期方向を「南」と
+// 読み替え、そこから45°刻みの8方位で示す（回転角のずれは11°で、
+// 実方向は表示方位から反時計回りに34°ずれる。2026-12-21決定）。
+// ステップ増加で見る方位は時計回りに移る。
+const ISO_VIEW_DIRECTIONS = ['東', '南東', '南', '南西', '西', '北西', '北', '北東'];
 
 function updateIsoUI() {
     const btn = document.getElementById('toggleProjection');
     btn.classList.toggle('active', projection3D);
     const dir = document.getElementById('iso-direction');
     dir.textContent = ISO_VIEW_DIRECTIONS[isoRotationStep];
-    dir.title = `アイソメ表示方向: ${ISO_VIEW_DIRECTIONS[isoRotationStep]}から（回転${isoRotationStep * 45}°）`;
+    dir.title = `アイソメ表示方向: ${ISO_VIEW_DIRECTIONS[isoRotationStep]}から（11°ずらし、実際の視線は表示方位から反時計回りに34°）`;
     document.getElementById('iso-rotate-left').disabled = !projection3D;
     document.getElementById('iso-rotate-right').disabled = !projection3D;
 }
@@ -334,6 +337,8 @@ function updateLayerUI() {
     const btnDown = document.getElementById('layer-down');
 
     display.textContent = activeLayer === -1 ? '全' : `${activeLayer + 1}階`; // 地上(z=0)が1階
+    display.title = activeLayer >= 0 ? '押すと全階表示に戻る'
+        : (lastSingleLayer >= 0 ? `押すと${lastSingleLayer + 1}階表示に戻る` : '全階表示中');
     btnUp.style.opacity = (activeLayer < maxLayer) ? '1' : '0.3';
     btnDown.style.opacity = (activeLayer >= 0) ? '1' : '0.3';
 }
@@ -343,16 +348,37 @@ document.getElementById('layer-up').addEventListener('click', () => {
     const maxLayer = getMaxLayer();
     if (activeLayer < maxLayer) {
         activeLayer++;
+        lastSingleLayer = activeLayer; // 最後に表示した単階を記憶
         updateLayerUI();
         drawAll();
     }
 });
 document.getElementById('layer-down').addEventListener('click', () => {
     if (activeLayer >= 0) {
+        lastSingleLayer = activeLayer; // 全へ戻っても当該階へ復帰できるよう記憶
         activeLayer--;
+        if (activeLayer >= 0) lastSingleLayer = activeLayer;
         updateLayerUI();
         drawAll();
     }
+});
+// 階表示（「1階」「2階」等）を押すと全階表示へ戻る（2026-12-21指示）。
+// 途中階から▼で1階まで戻らなくてよいようにする。
+// 「全」表示中にもう1回押すと、直前の当該階表示へ戻るトグル（同日追加指示）。
+// 記憶がない場合（起動直後・読込直後）は「全」表示中は無操作。
+document.getElementById('layer-display').addEventListener('click', () => {
+    if (activeLayer >= 0) {
+        lastSingleLayer = activeLayer;
+        activeLayer = -1;
+    } else if (lastSingleLayer >= 0) {
+        // レール削除等で最上階が下がっていたら、存在する階へ丸める
+        activeLayer = Math.min(lastSingleLayer, getMaxLayer());
+        lastSingleLayer = activeLayer;
+    } else {
+        return;
+    }
+    updateLayerUI();
+    drawAll();
 });
 
 

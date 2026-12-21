@@ -494,6 +494,8 @@ function rotateGroup(group, centerX, centerY, angleDelta) {
  * @param {number} deltaAngle - 回転角度（+45=反時計回り, -45=時計回り）
  */
 function rotateRail(rail, deltaAngle) {
+    const historyToken = (typeof historyBeginSnapshot === 'function')
+        ? historyBeginSnapshot() : null;
     const eps = rail.getEndpoints();
     const ep0 = eps[0], ep1 = eps[1] || eps[0];
     const cx = (ep0.x + ep1.x) / 2;
@@ -507,6 +509,9 @@ function rotateRail(rail, deltaAngle) {
         // 通常モード: 中点を中心に回転
         rotateRailAroundPoint(rail, cx, cy, deltaAngle);
     }
+    if (typeof historyCommitSnapshot === 'function') {
+        historyCommitSnapshot(historyToken);
+    }
     drawAll();
 }
 
@@ -515,6 +520,8 @@ function rotateRail(rail, deltaAngle) {
  * @param {RailBase} rail - 対象レール
  */
 function deleteRail(rail) {
+    const historyToken = (typeof historyBeginSnapshot === 'function')
+        ? historyBeginSnapshot() : null;
     const index = rails.indexOf(rail);
     if (rails.length === 0) fsSrlVisible = false;
     if (index > -1) {
@@ -526,6 +533,9 @@ function deleteRail(rail) {
     railProgression.isReversed = false;
     if (rails.length > 0 && !railProgression.rail) {
         LastselectedShape = rails.slice(-1)[0];
+    }
+    if (typeof historyCommitSnapshot === 'function') {
+        historyCommitSnapshot(historyToken);
     }
     drawAll();
 }
@@ -545,14 +555,24 @@ const menuActions = {
     
     toggleType: (rail) => {
         if (rail.toggleType) {
+            const historyToken = (typeof historyBeginSnapshot === 'function')
+                ? historyBeginSnapshot() : null;
             rail.toggleType();
+            if (typeof historyCommitSnapshot === 'function') {
+                historyCommitSnapshot(historyToken);
+            }
             drawAll();
         }
     },
     
     toggleReverse: (rail) => {
         if (rail.toggleReverse) {
+            const historyToken = (typeof historyBeginSnapshot === 'function')
+                ? historyBeginSnapshot() : null;
             rail.toggleReverse();
+            if (typeof historyCommitSnapshot === 'function') {
+                historyCommitSnapshot(historyToken);
+            }
             drawAll();
         }
     },
@@ -591,8 +611,13 @@ const menuActions = {
         if (rail instanceof FlagRail || rail instanceof ConcaveJointRail) {
             const currentLabel = rail.label || rail.defaultLabel();
             const newLabel = prompt('ラベルを入力してください:', currentLabel);
-            if (newLabel !== null) {
+            if (newLabel !== null && newLabel !== rail.label) {
+                const historyToken = (typeof historyBeginSnapshot === 'function')
+                    ? historyBeginSnapshot() : null;
                 rail.label = newLabel;
+                if (typeof historyCommitSnapshot === 'function') {
+                    historyCommitSnapshot(historyToken);
+                }
                 drawAll();
             }
         }
@@ -811,8 +836,13 @@ function snapToClosestEndpoint(shape) {
         for (const rail of rails) {
             if (rail instanceof ZeroLengthRailBase && rail.hitTestFlag(screenX, screenY)) {
                 const newLabel = prompt('ラベルを入力:', rail.label);
-                if (newLabel !== null) {
+                if (newLabel !== null && newLabel !== rail.label) {
+                    const historyToken = (typeof historyBeginSnapshot === 'function')
+                        ? historyBeginSnapshot() : null;
                     rail.label = newLabel;
+                    if (typeof historyCommitSnapshot === 'function') {
+                        historyCommitSnapshot(historyToken);
+                    }
                     drawAll();
                 }
                 return;
@@ -820,12 +850,17 @@ function snapToClosestEndpoint(shape) {
         }
 
         // 通常レールの削除
+        const historyToken = (typeof historyBeginSnapshot === 'function')
+            ? historyBeginSnapshot() : null;
         rails.forEach((rect, index) => {
             if (rect.contains(world.x, world.y)) {
                 rails.splice(index, 1);
-                drawAll();
             }
         });
+        if (typeof historyCommitSnapshot === 'function') {
+            historyCommitSnapshot(historyToken);
+        }
+        drawAll();
     }); 
 
     canvas.addEventListener('wheel', (e) => {

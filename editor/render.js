@@ -212,21 +212,28 @@ function drawLayerLinkIcon(x, y, dir, floor) {
 
 // ========================================
 // 真120°アイソメトリック投影（試作）
-// 手順: 平面座標をZ軸まわりに isoRotationStep*45° 回転し、
+// 手順: 平面座標をZ軸まわりに (11° + isoRotationStep*45°) 回転し、
 //   screenX = (b - a) * cos30°
 //   screenY = -(a + b) * sin30° + z * LAYER_HEIGHT   （+yが画面上方向）
-// で投影する。回転0°では東軸(+x)=(-cos30,-sin30)、北軸(+y)=(+cos30,-sin30)、
-// 鉛直軸=(0,+1) で、3軸は等長・互いに120°。鉛直の水平ずれは0、
+// で投影する。11°のずらしにより、レールの向き（45°の倍数）が
+// 画面の水平・垂直と完全に重ならない。鉛直軸=(0,+1) で、
+// 3軸は等長・互いに120°。鉛直の水平ずれは0、
 // 平面の円は短径/長径=1/√3 の楕円になる。
 // screenX の符号に注意: 2D表示は +x が右・+y が上（反時計回りが正）で、
 // アイソメでも平面の向き（符号付き面積）が保たれる必要がある。
 // (a - b) とすると東軸が右下・北軸が左下になり、2D図に対して
 // 鏡像反転してしまう（2026-12-21報告・修正）。視線は手前方向
-// (a + b) が増える側（回転0°では北東）からで、深度キーもその向き。
+// (a + b) が増える側からで、深度キーもその向き。
 // projection3D がOFFのときは恒等変換（2D編集表示は従来通り）。
 // ========================================
+// アイソメ回転角（11°ずらし＋45°刻み）。投影・逆投影・
+// 橋脚面の深度勾配はすべてこの角を使う。
+function isoTheta() {
+    return ISO_ROTATION_OFFSET + isoRotationStep * Math.PI / 4;
+}
+
 function isoRotatePlan(x, y) {
-    const theta = isoRotationStep * Math.PI / 4;
+    const theta = isoTheta();
     const cos = Math.cos(theta), sin = Math.sin(theta);
     return { a: x * cos - y * sin, b: x * sin + y * cos };
 }
@@ -269,7 +276,7 @@ function unprojectGround(px, py) {
     const a = (sum - diff) / 2;
     const b = (sum + diff) / 2;
     // isoRotatePlan の逆回転
-    const theta = isoRotationStep * Math.PI / 4;
+    const theta = isoTheta();
     const cos = Math.cos(theta), sin = Math.sin(theta);
     return { x: a * cos + b * sin, y: -a * sin + b * cos };
 }
@@ -299,10 +306,13 @@ function rotateIsoView(deltaSteps) {
 
 // 2D図とアイソメ図を切り替える。切替前後で表示中心の
 // ワールド位置（地上）が画面中心に保たれる。
+// アイソメへ切り替えるたびに、初期方向「南」表示から始める
+// （回転角は11°ずらし。2026-12-21決定）。
 function setProjection3D(on) {
     if (projection3D === on) return;
     const center = viewCenterWorldGround();
     projection3D = on;
+    if (on) isoRotationStep = ISO_INITIAL_STEP;
     centerViewOnWorldGround(center);
 }
 
@@ -834,7 +844,7 @@ function supportCuboidFaceItems(pier, part, box) {
         pier.x + px * (box.u + u) + pier.dirX * v,
         pier.y + py * (box.u + u) + pier.dirY * v, z);
     // 深度の勾配方向（isoPointDepth が増える向き＝視線の手前側）
-    const theta = isoRotationStep * Math.PI / 4;
+    const theta = isoTheta();
     const gx = Math.cos(theta) + Math.sin(theta);
     const gy = Math.cos(theta) - Math.sin(theta);
     const faces = [
@@ -1673,6 +1683,7 @@ function drawRailWithProjection(rail, detailed, skipSlopeAttachment = false) {
 }
 
 function drawAll() {
+    if (drawSuppressDepth > 0) return; // 一括復元中は描画しない
 
 	// ========================================
 	// 描画軽減: 実行時間測定開始

@@ -73,6 +73,8 @@ function importLayoutJSON(json) {
     }
     // 未知フィールド・derived層は読み飛ばす（前方互換）
 
+    const historyToken = (typeof historyBeginSnapshot === 'function')
+        ? historyBeginSnapshot() : null;
     // 現在のレイアウトをクリア（loadLayout と同じ初期化）
     rails.length = 0;
     railPlacementHistory = [];
@@ -82,7 +84,7 @@ function importLayoutJSON(json) {
     LastselectedShape = null;
     // 保存ファイル読込時は階層表示を全階層表示へリセットする
     if (typeof resetLayerDisplay === 'function') resetLayerDisplay();
-    else activeLayer = -1;
+    else { activeLayer = -1; lastSingleLayer = -1; }
 
     for (const entry of data.rails) {
         const options = {
@@ -100,7 +102,13 @@ function importLayoutJSON(json) {
         const type = (entry.type === 'customCurve') ? 'curve' : entry.type;
 
         const before = rails.length;
-        addRailByType(type, options);
+        if (typeof historySuppress === 'function') {
+            historySuppress(() => addRailByType(
+                (typeof historyNormalizeRailType === 'function')
+                    ? historyNormalizeRailType(type) : type, options));
+        } else {
+            addRailByType(type, options);
+        }
         if (rails.length === before) {
             console.error('importLayoutJSON: レール生成失敗', entry);
             continue;
@@ -119,6 +127,12 @@ function importLayoutJSON(json) {
 
     // 読込後の最上階に合わせて階層表示UIも更新する（全階層表示のまま）
     if (typeof resetLayerDisplay === 'function') resetLayerDisplay();
+    if (typeof historyBumpRailIdCounter === 'function') {
+        historyBumpRailIdCounter();
+    }
+    if (typeof historyCommitSnapshot === 'function') {
+        historyCommitSnapshot(historyToken);
+    }
     drawAll();
     return rails.length;
 }
