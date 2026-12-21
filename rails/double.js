@@ -158,6 +158,7 @@ class DoubleCurveRail extends ComplexRail {
         const innerCurve = new Curve(this.x, this.y, this.id + '-I', dir, innerradius);
         innerCurve.angle = base;
         innerCurve.color = this.color;
+        innerCurve.highlightColor = 'lightpink'; // 従来色を維持（標準カーブ同色化の影響を受けない）
         
         // 2本目: 基準位置から右側にオフセットした外側カーブ
 		
@@ -172,6 +173,7 @@ class DoubleCurveRail extends ComplexRail {
         const outerCurve = new Curve(outerStartX, outerStartY, this.id + '-O', dir, outerradius);
         outerCurve.angle = base;
         outerCurve.color = this.color;
+        outerCurve.highlightColor = 'lightpink'; // 従来色を維持（標準カーブ同色化の影響を受けない）
         
         this.components.push(innerCurve, outerCurve);
     }

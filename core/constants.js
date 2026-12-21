@@ -9,6 +9,8 @@
 	let LastselectedShape = null;
 	let selectedEndpoint = null; // 選択された端点（赤丸表示用）
 	let railPlacementHistory = []; // 配置履歴トラッキング
+let nextRailIdSerial = 1; // レールid一意採番用カウンタ（削除→追加でも重複しない）
+let drawSuppressDepth = 0; // 一括復元中の描画抑制（editor/history.js）
 
 let scale = 1.0;  // Canvas解像度を2400×1350（16:9）に拡大したため、初期スケールを3倍に調整
 const scaleFactor = 1.1;
@@ -50,18 +52,24 @@ const scaleFactor = 1.1;
         let useDetailedEndpoints = true; // 詳細端点表示の切替（初期値: true = 詳細）
 
         // 真120°アイソメトリック投影設定（試作）
-        // 平面をZ軸まわりに回転（45°刻み・8方向）してから、
+        // 平面をZ軸まわりに回転（11°ずらし＋45°刻み・8方向）してから、
         // 3軸が120°ずつ開く投影で描く。鉛直は真下に降り、
         // 平面の円は短径/長径=1/√3 の楕円になる。
         // ワールド座標は +x=東、+y=北、+z=上（層単位）。
-        // 回転0°では北東から見た向き（東=左下30°、北=右下30°、上=真上）。
+        // レールの向き（45°の倍数）と画面の軸が完全に重ならないよう、
+        // 回転角には常に11°のオフセットを入れる（2026-12-21決定）。
+        // 方位表示は、初期方向を「南」と読み替えて
+        // 45°刻みの8方位で示す（回転角のずれは11°で、実方向は表示方位から反時計回りに34°ずれる）。
         // 東と北の左右を取り違えると2D図に対して鏡像反転する（2026-12-21修正）。
         const LAYER_HEIGHT = Math.round(RAIL_LENGTH * 66 / 216); // 1層の高さ（66mm相当、ワールド単位）
         const ISO_COS30 = Math.cos(Math.PI / 6); // cos30°
         const ISO_SIN30 = Math.sin(Math.PI / 6); // sin30° = 0.5
+        const ISO_ROTATION_OFFSET = 11 * Math.PI / 180; // 回転角の11°ずらし
+        const ISO_INITIAL_STEP = 2; // アイソメ切替初期のステップ（「南」表示）
         let projection3D = false; // true=アイソメ閲覧モード（編集は2Dのみ）
-        let isoRotationStep = 0;  // Z軸回転 0〜7（45°刻み）
+        let isoRotationStep = ISO_INITIAL_STEP;  // Z軸回転 0〜7（11°ずらし＋45°刻み）
         let activeLayer = -1;  // -1=全階表示、0=1階(z=0)、1=2階(z=1)... 値は表示階の基準z
+        let lastSingleLayer = -1;  // 最後に表示した単階（基準z）。階表示クリックで全⇔当該階をトグルする復帰先。-1=記憶なし（読込・全クリアで破棄）
 
         // デバッグログ設定
         let isNeedJointConsole = false; // ジョイント/端点関連のコンソールログ（初期値: false = オフ）
@@ -79,7 +87,9 @@ const scaleFactor = 1.1;
             STRAIGHT: { base: 'deepskyblue', highlight: 'lightskyblue' },
             HALF_STRAIGHT: { base: 'lightblue', highlight: 'lightcyan' },
             DOUBLE_STRAIGHT: { base: 'navy', highlight: 'royalblue' },
-            CURVE: { base: 'pink', highlight: 'lightpink' },
+            // 標準カーブ: 形で分かるため標準直線と同色（2026-12-21決定）。
+            // 外側曲線などサイズの違う曲線系は従来色を維持する。
+            CURVE: { base: 'deepskyblue', highlight: 'lightskyblue' },
             // 坂曲線: 直線の青(deepskyblue=#00bfff)より若干濃い青(dodgerblue)
             SLOPE_CURVE: { base: '#1e90ff', highlight: 'deepskyblue' },
             DOUBLE_CURVE: { base: 'violet', highlight: 'plum' },
@@ -106,7 +116,7 @@ const scaleFactor = 1.1;
         // レール色の定義（参考用）
         // ========================================
         // 直線レール: 'deepskyblue' (水色)
-        // カーブレール: 'pink' (ピンク)
+        // カーブレール: 'deepskyblue' (直線と同色。外側曲線などサイズ違いは従来色)
         // S字レール: 'pink' (ピンク)
         // ターンアウト: 'lawngreen' (黄緑)
         // R-13ポイント: 'orange' (オレンジ)

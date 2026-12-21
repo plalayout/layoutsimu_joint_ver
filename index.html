@@ -14,14 +14,16 @@
 
        <div id="zoom-controls">
             <button id="layer-up">▲</button>
-            <button id="layer-display">全</button>
+            <button id="layer-display" title="全階表示中">全</button>
             <button id="layer-down">▼</button>
             <button id="toggleProjection" title="アイソメ表示切替（閲覧のみ、編集は2D）">ISO</button>
             <button id="iso-rotate-left" title="アイソメ回転 左45°">⟲</button>
-            <button id="iso-direction" title="アイソメ表示方向（見る方位）" disabled>北東</button>
+            <button id="iso-direction" title="アイソメ表示方向（見る方位）" disabled>南</button>
             <button id="iso-rotate-right" title="アイソメ回転 右45°">⟳</button>
             <button id="zoom-in">＋</button>
             <button id="zoom-out">－</button>
+            <button id="btn-undo" data-history-action="undo" title="元に戻す (Ctrl+Z)" disabled>↶</button>
+            <button id="btn-redo" data-history-action="redo" title="やり直す (Ctrl+Shift+Z)" disabled>↷</button>
        </div>
    </div>
 
@@ -31,6 +33,8 @@
            <button class="fs-btn" id="fs-exit" title="全画面解除">⊠</button>
            <button class="fs-btn" id="fs-save" title="保存">💾</button>
            <button class="fs-btn" id="fs-load" title="読込">📥</button>
+           <button class="fs-btn" id="fs-undo" data-history-action="undo" title="元に戻す" disabled>↶</button>
+           <button class="fs-btn" id="fs-redo" data-history-action="redo" title="やり直す" disabled>↷</button>
            <button class="fs-btn" id="fs-group-toggle" title="まとめ移動">
                <span id="fs-link">🔗</span><span id="fs-scissors">✂️</span>
            </button>
@@ -61,11 +65,7 @@
     <div class="color-legend">
         <div class="color-item">
             <div class="color-box" style="background: deepskyblue;"></div>
-            <span>直線</span>
-        </div>
-        <div class="color-item">
-            <div class="color-box" style="background: pink;"></div>
-            <span>カーブ</span>
+            <span>直線・カーブ</span>
         </div>
         <div class="color-item">
             <div class="color-box" style="background: violet;"></div>
@@ -386,6 +386,7 @@
     <script src="geometry/connection.js"></script>
     <script src="editor/input.js"></script>
     <script src="editor/palette.js"></script>
+    <script src="editor/history.js"></script>
     <script src="io/layout-io.js"></script>
     <script src="io/layout-json.js"></script>
     <script src="ui/counter.js"></script>

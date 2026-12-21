@@ -433,12 +433,18 @@ class Curve extends SimpleRail {
             this.highlightColor = COLORS.CURVE.highlight;
         } else if (turnAngle === 45 && radius === RAIL_LENGTH + D_TRACK_WIDTH) {
             this.railType = 'outerCurve';
+            // サイズが違う外側曲線は従来色を維持（2026-12-21決定）
+            this.color = COLORS.OUTER_CURVE.base;
+            this.highlightColor = COLORS.OUTER_CURVE.highlight;
         } else if (turnAngle === 90 && radius === RAIL_LENGTH) {
             this.color = COLORS.DOUBLE_CURVE.base;
             this.highlightColor = COLORS.DOUBLE_CURVE.highlight;
             this.railType = 'doubleLengthCurve';
         } else {
             this.railType = 'customCurve';
+            // サイズが違う曲線は従来色を維持（2026-12-21決定）
+            this.color = 'pink';
+            this.highlightColor = 'lightpink';
         }
         
         // カーブは裏/表（左/右）切り替え可能

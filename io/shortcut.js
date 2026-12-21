@@ -121,8 +121,20 @@ document.addEventListener('keydown', (e) => {
         return;
     }
     
-    // Ctrl/Cmd + その他のキーは無視
+    // undo/redo（Ctrl/Cmd+Z、Ctrl+Shift+Z、Ctrl+Y）
     if (e.ctrlKey || e.metaKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'z') {
+            e.preventDefault();
+            if (e.shiftKey) {
+                if (typeof historyRedo === 'function') historyRedo();
+            } else {
+                if (typeof historyUndo === 'function') historyUndo();
+            }
+        } else if (key === 'y') {
+            e.preventDefault();
+            if (typeof historyRedo === 'function') historyRedo();
+        }
         return;
     }
     
@@ -291,8 +303,18 @@ function executeShortcutBuffer(input) {
                 const candidate = input.substring(i, i + len);
                 if (railShortcuts[candidate]) {
                     const sc = railShortcuts[candidate];
-                    placeRailWithEps(candidate, sc, epsIndex);
-                    i += len;
+                    let skipLen = len;
+                    let customLabel = null;
+                    if (input[i + len] === '{') {
+                        const closeIdx = input.indexOf('}', i + len + 1);
+                        if (closeIdx !== -1) {
+                            customLabel = input.substring(i + len + 1, closeIdx);
+                            skipLen = closeIdx + 1 - i;
+                        }
+                    }
+                    placeRailWithEps(candidate, sc, epsIndex,
+                        customLabel !== null ? { label: customLabel } : {});
+                    i += skipLen;
                     matched = true;
                     break;
                 }
@@ -308,7 +330,7 @@ function executeShortcutBuffer(input) {
 }
 
 // epsIndexを指定してレールを配置（eps1以外の分岐先対応）
-function placeRailWithEps(candidate, sc, epsIndex) {
+function placeRailWithEps(candidate, sc, epsIndex, extraOptions = {}) {
     if (epsIndex !== 1) {
         // eps1以外への接続：railProgressionのendpointIndexを変更
         const savedIndex = railProgression.endpointIndex;
@@ -321,7 +343,7 @@ function placeRailWithEps(candidate, sc, epsIndex) {
         } else if (candidate === 'Jc') {
             addJointRail(false); // Jc → 凹凹
         } else {
-            addRailByType(sc.type, sc.options || {});
+            addRailByType(sc.type, { ...(sc.options || {}), ...extraOptions });
         }
         
         railProgression.endpointIndex = savedIndex;
@@ -333,7 +355,7 @@ function placeRailWithEps(candidate, sc, epsIndex) {
         } else if (candidate === 'Jc') {
             addJointRail(false); // Jc → 凹凹
         } else {
-            addRailByType(sc.type, sc.options || {});
+            addRailByType(sc.type, { ...(sc.options || {}), ...extraOptions });
         }
     }
 }
@@ -457,7 +479,7 @@ function buildSingleCluster(startRail, remainingRails) {
     
     while (queue.length > 0) {
         const rail = queue.shift();
-        const eps = rail.getEndpoints();
+        const eps = rail.getEndpointsZ();
         
         // eps[0]とeps[1]のみを探索（eps[2]以降は別クラスタ）
         const maxEpsIndex = Math.min(eps.length, 2);
@@ -469,7 +491,7 @@ function buildSingleCluster(startRail, remainingRails) {
                 const otherRail = remainingRails[i];
                 if (visited.has(otherRail.id)) continue;
                 
-                const otherEps = otherRail.getEndpoints();
+                const otherEps = otherRail.getEndpointsZ();
                 for (let j = 0; j < otherEps.length; j++) {
                     // ★重要: 接続先もeps[0]またはeps[1]のみ
                     if (j >= 2) continue;
@@ -497,17 +519,31 @@ function buildSingleCluster(startRail, remainingRails) {
     return cluster;
 }
 
+// 角度差を0〜180°に正規化（累積角度2025°等でも正しく判定）
+function normalizedAngleDiff(a1, a2) {
+    let da = Math.abs(a1 - a2) % 360;
+    if (da > 180) da = 360 - da;
+    return da;
+}
+
+// 端点zが一致するか（編集側 areEndpointsConnected と同じ閾値0.01。zは0.25刻み）
+// 螺旋で1周ごとに同じxyへ戻る違う階の端点を接続と誤認しないため
+function endpointZMatches(ep1, ep2) {
+    const z1 = ep1.z !== undefined ? ep1.z : 0;
+    const z2 = ep2.z !== undefined ? ep2.z : 0;
+    return Math.abs(z1 - z2) <= 0.01;
+}
+
 // 2つの端点が接続しているか判定（競合チェック付き）
 function isEndpointsConnected(ep1, ep2, rail1, rail2, cluster) {
     const dx = Math.abs(ep1.x - ep2.x);
     const dy = Math.abs(ep1.y - ep2.y);
-    let da = Math.abs(ep1.angle - ep2.angle);
-    da = Math.min(da, 360 - da);
+    const da = normalizedAngleDiff(ep1.angle, ep2.angle);
     
     const tolerance = 0.5;
     const angleTolerance = 5;
     
-    if (dx >= tolerance || dy >= tolerance || da >= angleTolerance) {
+    if (dx >= tolerance || dy >= tolerance || da >= angleTolerance || !endpointZMatches(ep1, ep2)) {
         return false;
     }
     
@@ -547,15 +583,14 @@ function findCompetingRails(targetEp, excludeRail, cluster, tolerance, angleTole
     for (let rail of cluster) {
         if (rail.id === excludeRail.id) continue;
         
-        const eps = rail.getEndpoints();
+        const eps = rail.getEndpointsZ();
         for (let ep of eps) {
             const dx = Math.abs(ep.x - targetEp.x);
             const dy = Math.abs(ep.y - targetEp.y);
-            let da = Math.abs(ep.angle - targetEp.angle);
-            da = Math.min(da, 360 - da);
+            const da = normalizedAngleDiff(ep.angle, targetEp.angle);
             
             // 座標が一致 かつ 凸凹が対応（異なる）
-            if (dx < tolerance && dy < tolerance && da < angleTolerance && ep.type !== targetEp.type) {
+            if (dx < tolerance && dy < tolerance && da < angleTolerance && ep.type !== targetEp.type && endpointZMatches(ep, targetEp)) {
                 competitors.push(rail);
                 break;
             }
@@ -601,7 +636,7 @@ function findUnconnectedEndpoints(cluster) {
     const unconnectedConvex = [];
     
     for (let rail of cluster) {
-        const eps = rail.getEndpoints();
+        const eps = rail.getEndpointsZ();
         
  //       for (let i = 0; i < eps.length; i++) {
         for (let i = 0; i < 2; i++) {//eps[0],eps[1]以外は無視
@@ -613,15 +648,14 @@ function findUnconnectedEndpoints(cluster) {
             for (let otherRail of cluster) {
                 if (otherRail.id === rail.id) continue;
                 
-                const otherEps = otherRail.getEndpoints();
+                const otherEps = otherRail.getEndpointsZ();
                 for (let j = 0; j < otherEps.length; j++) {
                     // 座標・角度・凸凹のチェックのみ（競合チェックなし）
                     const dx = Math.abs(ep.x - otherEps[j].x);
                     const dy = Math.abs(ep.y - otherEps[j].y);
-                    let da = Math.abs(ep.angle - otherEps[j].angle);
-                    da = Math.min(da, 360 - da);
+                    const da = normalizedAngleDiff(ep.angle, otherEps[j].angle);
                     
-                    if (dx < 0.5 && dy < 0.5 && da < 5 && ep.type !== otherEps[j].type) {
+                    if (dx < 0.5 && dy < 0.5 && da < 5 && ep.type !== otherEps[j].type && endpointZMatches(ep, otherEps[j])) {
                         candidates.push(otherRail);
                         break; // 同じレールの複数端点は1回だけ
                     }
@@ -694,7 +728,7 @@ function determineStartPoint(cluster) {
     } else {
         // ケースC: ループ → 先頭レールの凹端点から通常進行
         const firstRail = cluster[0];
-        const eps = firstRail.getEndpoints();
+        const eps = firstRail.getEndpointsZ();
         
         for (let i = 0; i < eps.length; i++) {
             if (eps[i].type === 'concave') {
@@ -719,7 +753,7 @@ function serializeOneSegment(cluster) {
     
     const x = startRail.x.toFixed(1);
     const y = startRail.y.toFixed(1);
-    const angle = startRail.angle.toFixed(0);
+    const angle = ((Math.round(startRail.angle) % 360) + 360) % 360;
     const vFlag = isReversed ? 'v' : '';
     const shortcut = startRail.toShortcut();
     const z = startRail.z !== 0 ? `,z${startRail.z.toFixed(2)}` : '';
@@ -801,7 +835,7 @@ function serializeOneSegment(cluster) {
 
 // 現在のレールから次の接続を探す（特定の端点を除外）
 function findNextConnectionExcluding(currentRail, cluster, visited, excludeEpsIndex) {
-    const eps = currentRail.getEndpoints();
+    const eps = currentRail.getEndpointsZ();
     
     for (let i = 0; i < eps.length; i++) {
         // 入口端点はスキップ
@@ -812,7 +846,7 @@ function findNextConnectionExcluding(currentRail, cluster, visited, excludeEpsIn
         for (let otherRail of cluster) {
             if (visited.has(otherRail.id)) continue;
             
-            const otherEps = otherRail.getEndpoints();
+            const otherEps = otherRail.getEndpointsZ();
             for (let j = 0; j < otherEps.length; j++) {
                 if (isEndpointsConnected(ep, otherEps[j], currentRail, otherRail, cluster)) {
                     return { rail: otherRail, epsIndex: j };
@@ -825,6 +859,14 @@ function findNextConnectionExcluding(currentRail, cluster, visited, excludeEpsIn
 }
 
 // 現在のレールから次の接続を探す（旧版・互換性のため残す）
+
+// 一括追加（S/R/L）ボタン: 1本ずつ追加され、undoも1本ずつ
+document.getElementById('addRails').addEventListener('click', () => {
+    const input = document.getElementById('railInput').value.trim();
+    if (input) {
+        executeShortcutBuffer(input);
+    }
+});
 
 // テキストボックスからのショートカット実行
 document.getElementById('executeShortcut').addEventListener('click', () => {

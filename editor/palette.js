@@ -4,16 +4,16 @@ function addRail(type) {
     if (!lastEndpoint) return;
 
     if (type === 'S' || type ==='s') {
-        const id = `S${rails.length + 1}`;
+        const id = `S${nextRailIdSerial++}`;
         const rect = new StraightRail(lastEndpoint.x, lastEndpoint.y, id);
         addRailCommon(rect, lastEndpoint);
     } else if (type === 'R'|| type ==='r') {
-        const id = `R${rails.length + 1}`;
+        const id = `R${nextRailIdSerial++}`;
         const curve = new Curve(lastEndpoint.x, lastEndpoint.y, id, 'right');
         curve.angle = (lastEndpoint.angle + 360) % 360;
         addRailCommon(curve, lastEndpoint, { setAngle: false });
     } else if (type === 'L'|| type ==='l') {
-        const id = `L${rails.length + 1}`;
+        const id = `L${nextRailIdSerial++}`;
         const curve = new Curve(lastEndpoint.x, lastEndpoint.y, id, 'left');
         addRailCommon(curve, lastEndpoint);
     }
@@ -61,7 +61,7 @@ function generateRailId(railType) {
         'joint': 'J'
     };
     const prefix = prefixes[railType] || 'R';
-    return `${prefix}${rails.length + 1}`;
+    return `${prefix}${nextRailIdSerial++}`;
 }
 
 // レールタイプから長さを取得
@@ -102,6 +102,8 @@ function getAngleFromRailType(railType) {
 
 // 統一レール追加関数
 function addRailByType(railType, options = {}) {
+    const historyBeforeMarker = (typeof historyCaptureMarker === 'function')
+        ? historyCaptureMarker() : null;
     // レール追加時は選択端点をクリア
     selectedEndpoint = null;
     
@@ -398,6 +400,9 @@ function addRailByType(railType, options = {}) {
                 }
             }
             
+            if (typeof historyRecordAdd === 'function') {
+                historyRecordAdd(rail, historyBeforeMarker);
+            }
             drawAll();
             console.log('addRailByType (座標指定) 完了:', rail.id);
         } else {
@@ -417,7 +422,7 @@ function addJointRail(isConcaveProgression) {
     
     if (isConcaveProgression) {
         // 凹進行時 → 1/6凸凸
-        const id = `JVV${rails.length + 1}`;
+        const id = `JVV${nextRailIdSerial++}`;
         const rect = new StraightRail(
             lastEndpoint.x, lastEndpoint.y, id, 
             RAIL_LENGTH / 6,
@@ -428,7 +433,7 @@ function addJointRail(isConcaveProgression) {
         addRailCommon(rect, lastEndpoint);
     } else {
         // 凸進行時 → 1/6凹凹
-        const id = `JCC${rails.length + 1}`;
+        const id = `JCC${nextRailIdSerial++}`;
         const rect = new StraightRail(
             lastEndpoint.x, lastEndpoint.y, id, 
             RAIL_LENGTH / 6,
@@ -461,6 +466,8 @@ document.getElementById('performanceToggle').addEventListener('click', function(
 
 // リセット　イベントリスナー 3d描画のリセットもここで行う
 document.getElementById('allclear').addEventListener('click', () => {
+    const historyToken = (typeof historyBeginSnapshot === 'function')
+        ? historyBeginSnapshot() : null;
     scale = 1.0;
     canvasOffsetX = canvW/2;
     canvasOffsetY = canvH/2;
@@ -471,7 +478,11 @@ document.getElementById('allclear').addEventListener('click', () => {
     railProgression.isReversed = false;
     LastselectedShape = null;
     activeLayer = -1;        // 階層表示もリセット
+    lastSingleLayer = -1;    // 階への復帰記憶も破棄
     updateLayerUI();
+    if (typeof historyCommitSnapshot === 'function') {
+        historyCommitSnapshot(historyToken);
+    }
     drawAll();
 });
 

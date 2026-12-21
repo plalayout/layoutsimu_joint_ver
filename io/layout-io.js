@@ -17,14 +17,18 @@ function saveLayout() {
 // 表示ラベル（layer-display）も合わせて更新する。
 function resetLayerDisplay() {
     activeLayer = -1;
+    lastSingleLayer = -1; // 読込前の階への復帰記憶は破棄する
     if (typeof updateLayerUI === 'function') updateLayerUI();
 }
 
 // ショートカット形式で保存
-function loadLayout() {
+function loadLayout(recordHistory = true) {
     const layoutData = document.getElementById('layoutData').value.trim();
     if (!layoutData) return;
-    
+    const historyToken = (recordHistory &&
+        typeof historyBeginSnapshot === 'function')
+        ? historyBeginSnapshot() : null;
+
     rails.length = 0;
     railPlacementHistory = [];
     railProgression.rail = null;
@@ -32,10 +36,20 @@ function loadLayout() {
     railProgression.isReversed = false;
     LastselectedShape = null;
     resetLayerDisplay();
-    // ショートカット形式で読み込み
-    executeShortcutBuffer(layoutData);
+    // ショートカット形式で読み込み（内部の追加は1手としてまとめる）
+    if (typeof historySuppress === 'function') {
+        historySuppress(() => executeShortcutBuffer(layoutData));
+    } else {
+        executeShortcutBuffer(layoutData);
+    }
     // 読込後の最上階に合わせて階層ボタンの表示も更新する
     resetLayerDisplay();
+    if (typeof historyCommitSnapshot === 'function') {
+        historyCommitSnapshot(historyToken);
+    }
+    if (typeof historyBumpRailIdCounter === 'function') {
+        historyBumpRailIdCounter();
+    }
 }
 
 // LocalStorage保存/読込
@@ -128,7 +142,8 @@ function loadFromURL() {
     if (layoutData) {
         try {
             document.getElementById('layoutData').value = decodeURIComponent(layoutData);
-            loadLayout();
+            loadLayout(false);
+            if (typeof historyReset === 'function') historyReset();
             showStatus('URLからレイアウトを読み込みました');
         } catch (e) {
             console.error('レイアウト読み込みエラー:', e);
@@ -197,7 +212,7 @@ updateGroupMoveUI();
 function initializeRails() {
     // 初期の長方形を追加
     for (let i = 0; i < 1; i++) {
-        const id = `S${i + 1}`;
+        const id = `S${nextRailIdSerial++}`;
         const rect = new StraightRail(0 , 0, id);
         rect.angle = 0;
         rails.push(rect);
@@ -219,8 +234,7 @@ if (document.readyState === 'loading') {
 
 // 凡例アイテムとボタンのマッピング
 const legendToButton = {
-    '直線': 'addStraight',
-    'カーブ': 'addRightCurve',
+    '直線・カーブ': 'addStraight',
     '倍曲線': 'addDoubleLengthCurveRight',
     'Uターン': 'addUTurnRailU',
     '外カーブ': 'addRightOuterCurve',
