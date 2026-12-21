@@ -566,7 +566,8 @@ const menuActions = {
     },
     
     toggleReverse: (rail) => {
-        if (rail.toggleReverse) {
+        // 表裏切替不可のレール（坂曲線など）は実行もしない
+        if (rail.canToggleReverse === true && rail.toggleReverse) {
             const historyToken = (typeof historyBeginSnapshot === 'function')
                 ? historyBeginSnapshot() : null;
             rail.toggleReverse();
@@ -579,25 +580,40 @@ const menuActions = {
     
     duplicate: (rail) => {
         if (typeof rail.getRailType === 'function') {
-            const railType = rail.getRailType();
+            // getRailType() は坂レールで基底クラスの値（slopeStr→'straight'、
+            // slopeCurve→'curve'）を返すため、そのまま再生成すると
+            // ニュー坂が倍直線に、坂曲線が通常曲線に化ける。
+            // JSON往復と同じく railType プロパティを優先し、
+            // options も往復用の補完済み決定を使う。
+            let railType = (typeof layoutJSONRailType === 'function')
+                ? layoutJSONRailType(rail) : rail.getRailType();
+            if (typeof historyNormalizeRailType === 'function') {
+                railType = historyNormalizeRailType(railType);
+            }
             const options = {
                 x: rail.x + 100,
                 y: rail.y + 100,
                 angle: rail.angle,
                 z: rail.z
             };
-            
-            if (typeof rail.getRailOptions === 'function') {
+
+            if (typeof layoutJSONRailOptions === 'function') {
+                Object.assign(options, layoutJSONRailOptions(rail));
+            } else if (typeof rail.getRailOptions === 'function') {
                 Object.assign(options, rail.getRailOptions());
+                if (typeof SlopeStraightRail !== 'undefined' && rail instanceof SlopeStraightRail) {
+                    options.reversed = rail.reversed;
+                }
+                if (typeof SlopeCurveRail !== 'undefined' && rail instanceof SlopeCurveRail) {
+                    options.type = rail.slopeType;
+                }
             }
-            // 坂レールの向きは getRailOptions に含まれないため補完する
-            if (typeof SlopeStraightRail !== 'undefined' && rail instanceof SlopeStraightRail) {
-                options.reversed = rail.reversed;
+            // R17: getRailOptions の ThreewayType を addRailByType の type へ
+            if (railType === 'r17' && options.type === undefined &&
+                options.ThreewayType !== undefined) {
+                options.type = options.ThreewayType;
             }
-            if (typeof SlopeCurveRail !== 'undefined' && rail instanceof SlopeCurveRail) {
-                options.type = rail.slopeType;
-            }
-            
+
             addRailByType(railType, options);
             drawAll();
         }

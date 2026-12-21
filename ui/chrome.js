@@ -231,10 +231,10 @@ const FS_LEGEND_CATS = {
         { label: 'Nb 境界',  color: '#888888', action: () => addRailByType('flag', { breakGroup: true  }) },
         { label: 'Na 凹接',  color: '#bbbbbb', action: () => addRailByType('concavejoint') },
         { sep: true },
-        { label: 'ニュー坂', color: '#FF8C00', action: () => addRailByType('slopeStr', { reversed: false }) },
-        { label: '坂(裏)',   color: '#FF8C00', action: () => addRailByType('slopeStr', { reversed: true  }) },
-        { label: '坂曲B(上)',color: '#20B2AA', action: () => addRailByType('slopeCurve', { type: 'B' }) },
-        { label: '坂曲A(下)',color: '#20B2AA', action: () => addRailByType('slopeCurve', { type: 'A' }) },
+        { label: '坂(上り)', color: '#FF8C00', action: () => addRailByType('slopeStr', { slopeDirection: 'up' }) },
+        { label: '坂(下り)', color: '#FF8C00', action: () => addRailByType('slopeStr', { slopeDirection: 'down' }) },
+        { label: '坂曲(上り)',color: '#20B2AA', action: () => addRailByType('slopeCurve', { slopeDirection: 'up' }) },
+        { label: '坂曲(下り)',color: '#20B2AA', action: () => addRailByType('slopeCurve', { slopeDirection: 'down' }) },
     ],
 };
 
@@ -283,7 +283,7 @@ document.querySelectorAll('.fs-tab').forEach(tab => {
     });
 });
 
-// アイソメ表示切替と45°刻み回転（閲覧のみ、編集は2D）
+// 平面／立体表示切替と45°刻み回転（立体は閲覧のみ、編集は平面）
 // 回転は11°ずらし＋45°刻み。方位表示は、初期方向を「南」と
 // 読み替え、そこから45°刻みの8方位で示す（回転角のずれは11°で、
 // 実方向は表示方位から反時計回りに34°ずれる。2026-12-21決定）。
@@ -291,22 +291,35 @@ document.querySelectorAll('.fs-tab').forEach(tab => {
 const ISO_VIEW_DIRECTIONS = ['東', '南東', '南', '南西', '西', '北西', '北', '北東'];
 
 function updateIsoUI() {
-    const btn = document.getElementById('toggleProjection');
-    btn.classList.toggle('active', projection3D);
+    // 「立体｜平面」セグメント表示。現在表示している方を濃色、
+    // されていない側を薄墨で示す（2026-12-21決定）。
+    const btn3d = document.getElementById('projection-3d');
+    const btn2d = document.getElementById('projection-2d');
+    btn3d.classList.toggle('active', projection3D);
+    btn2d.classList.toggle('active', !projection3D);
+    btn3d.title = projection3D ? '立体表示中' : '押すと立体表示に切替';
+    btn2d.title = projection3D
+        ? '押すと平面表示に切替（編集は平面表示で）'
+        : '平面表示中（編集は平面表示で）';
+    btn3d.setAttribute('aria-pressed', String(projection3D));
+    btn2d.setAttribute('aria-pressed', String(!projection3D));
     const dir = document.getElementById('iso-direction');
     dir.textContent = ISO_VIEW_DIRECTIONS[isoRotationStep];
-    dir.title = `アイソメ表示方向: ${ISO_VIEW_DIRECTIONS[isoRotationStep]}から（11°ずらし、実際の視線は表示方位から反時計回りに34°）`;
+    dir.title = `立体表示方向: ${ISO_VIEW_DIRECTIONS[isoRotationStep]}から（11°ずらし、実際の視線は表示方位から反時計回りに34°）`;
     document.getElementById('iso-rotate-left').disabled = !projection3D;
     document.getElementById('iso-rotate-right').disabled = !projection3D;
 }
 
-document.getElementById('toggleProjection').addEventListener('click', () => {
-    // 表示中心のワールド位置を保ったまま2D/アイソメを切り替える
-    setProjection3D(!projection3D);
+function switchProjection(on) {
+    if (projection3D === on) return; // 現在表示中の方を押した場合は無操作
+    // 表示中心のワールド位置を保ったまま平面／立体を切り替える
+    setProjection3D(on);
     if (projection3D) closeFsMenu(); // 編集メニューは閲覧モードでは閉じる
     updateIsoUI();
     drawAll();
-});
+}
+document.getElementById('projection-3d').addEventListener('click', () => switchProjection(true));
+document.getElementById('projection-2d').addEventListener('click', () => switchProjection(false));
 
 document.getElementById('iso-rotate-left').addEventListener('click', () => {
     if (!projection3D) return;

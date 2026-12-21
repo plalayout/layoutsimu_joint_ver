@@ -892,12 +892,13 @@ function addRailCommon(rail, lastEndpoint, options = {}) {
 document.addEventListener('click', e => {
     const btn = e.target.closest('button[data-rail]');
     if (!btn) return;
-    const { rail, direction, type, reversed, breakgroup } = btn.dataset;
+    const { rail, direction, type, reversed, breakgroup, slopeDirection } = btn.dataset;
     const opts = {};
     if (direction  !== undefined) opts.direction  = direction;
     if (type       !== undefined) opts.type       = type;
     if (reversed   !== undefined) opts.reversed   = (reversed === 'true');
     if (breakgroup !== undefined) opts.breakGroup = (breakgroup === 'true');
+    if (slopeDirection !== undefined) opts.slopeDirection = slopeDirection;
     addRailByType(rail, opts);
 });
 
