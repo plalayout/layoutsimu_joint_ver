@@ -1,5 +1,5 @@
 // ========================================
-// undo/redo（2026-12-21 松岡さん確定仕様）
+// undo/redo（2026-12-21 plalayout確定仕様）
 // - 直近50手は1手ずつ、それより古い分は10手ごとの
 //   チェックポイントに間引いて最大500手まで遡れる
 // - ショートカット文字列の一括追加も1本ずつのundo
@@ -72,6 +72,15 @@ function historyRestoreMarker(marker) {
         !rails.includes(fsMenuTargetRail)) {
         fsMenuTargetRail = null;
         if (typeof fsMenuOpen !== 'undefined') fsMenuOpen = false;
+    }
+    // undo/redoでは階層表示を変えないため、復元した選択が
+    // 現在の表示階外なら選択・メニュー対象を解除する。
+    // 追加原点マーカー自体は進行状態から導出して表示する。
+    if (typeof normalizePlacementProgression === 'function') {
+        normalizePlacementProgression();
+    }
+    if (typeof clearSelectionOutsideCurrentLayer === 'function') {
+        clearSelectionOutsideCurrentLayer();
     }
 }
 

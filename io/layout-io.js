@@ -12,12 +12,15 @@ function saveLayout() {
 // ========================================
 
 // 保存ファイル読込時は階層表示を全階層表示へリセットする
-// （2026-12-20松岡さん指示）。4階表示のまま2階までのセットを
+// （2026-12-20plalayout指示）。4階表示のまま2階までのセットを
 // 読み込むと、なにもない階を表示した状態になるため。
 // 表示ラベル（layer-display）も合わせて更新する。
 function resetLayerDisplay() {
     activeLayer = -1;
     lastSingleLayer = -1; // 読込前の階への復帰記憶は破棄する
+    if (typeof clearSelectionOutsideCurrentLayer === 'function') {
+        clearSelectionOutsideCurrentLayer();
+    }
     if (typeof updateLayerUI === 'function') updateLayerUI();
 }
 
@@ -35,6 +38,9 @@ function loadLayout(recordHistory = true) {
     railProgression.endpointIndex = 1;
     railProgression.isReversed = false;
     LastselectedShape = null;
+    selectedShape = null;
+    selectedEndpoint = null;
+    if (typeof closeFsMenu === 'function') closeFsMenu();
     resetLayerDisplay();
     // ショートカット形式で読み込み（内部の追加は1手としてまとめる）
     if (typeof historySuppress === 'function') {
@@ -71,18 +77,124 @@ function loadFromSlot(slot) {
 }
 
 // URL共有機能
+// 表示情報はレイアウト文字列とは別クエリ disp に入れる
+// （2026-12-22plalayout決定）。形式は
+//   disp=<2d|3d>,<中心x>,<中心y>,<ズーム>,<all|階数>
+// 例: disp=3d,120.5,-40,1.25,all / disp=2d,0,0,0.8,2
+// 中心は画面中心に表示されている地上（z=0）のワールド位置、
+// 階数は1始まり（1=1階）。立体の回転方向は含めず、
+// 立体で開く場合は初期方向「南」から始める。
+// disp がない旧リンクは従来どおり平面・全階で開き、
+// 旧 view クエリ（ズーム＋中心）がある場合はその位置・ズームを復元する。
+function formatDisplayNumber(value, digits) {
+    const text = Number(value).toFixed(digits)
+        .replace(/(\.\d*?)0+$/, '$1')
+        .replace(/\.$/, '');
+    return text === '-0' ? '0' : text;
+}
+
+function getDisplayQueryValue() {
+    const center = (typeof viewCenterWorldGround === 'function')
+        ? viewCenterWorldGround() : { x: 0, y: 0 };
+    const layer = activeLayer >= 0 ? String(activeLayer + 1) : 'all';
+    return [
+        projection3D ? '3d' : '2d',
+        formatDisplayNumber(center.x, 2),
+        formatDisplayNumber(center.y, 2),
+        formatDisplayNumber(scale, 4),
+        layer
+    ].join(',');
+}
+
 function getLayoutURL() {
     const data = saveLayout();
     const compressed = encodeURIComponent(data);
+    const disp = getDisplayQueryValue();
 
-    // ビューポートをワールド座標の中心点として保存
-    // canvasOffsetX/Y はcanvasサイズ依存なので中心ワールド座標に変換
-    const cx = -canvasOffsetX / scale;
-    const cy =  canvasOffsetY / scale;
-    const view = `${scale.toFixed(4)},${cx.toFixed(2)},${cy.toFixed(2)}`;
-
-    const url = `${window.location.origin}${window.location.pathname}?layout=${compressed}&view=${encodeURIComponent(view)}`;
+    const url = `${window.location.origin}${window.location.pathname}?layout=${compressed}&disp=${disp}`;
     return url;
+}
+
+// 表示状態のUI（立体｜平面セグメント・階層表示）を現在の状態に合わせる
+function updateDisplayStateUI() {
+    if (typeof updateIsoUI === 'function') updateIsoUI();
+    if (typeof updateLayerUI === 'function') updateLayerUI();
+}
+
+// 平面・全階へ戻す（disp のない旧リンク用）
+function resetDisplayStateForLegacyLink() {
+    if (typeof setProjection3D === 'function') setProjection3D(false);
+    else projection3D = false;
+    activeLayer = -1;
+    lastSingleLayer = -1;
+    updateDisplayStateUI();
+}
+
+// disp クエリを適用する。不正な値は項目ごとに無視または丸め、
+// レイアウト自体の読込を妨げない。
+function applyDisplayQueryValue(value) {
+    const fields = String(value).split(',');
+    const mode = (fields[0] || '').trim().toLowerCase();
+    const centerX = Number(fields[1]);
+    const centerY = Number(fields[2]);
+    const zoom = Number(fields[3]);
+    const layerText = (fields[4] || '').trim().toLowerCase();
+
+    // ターゲット階層（読込時の全階リセットより後に反映する）
+    if (layerText === 'all') {
+        activeLayer = -1;
+        lastSingleLayer = -1;
+    } else {
+        const floor = Number(layerText);
+        if (Number.isFinite(floor) && floor >= 1) {
+            const maxLayer = (typeof getMaxLayer === 'function')
+                ? getMaxLayer() : 0;
+            activeLayer = Math.min(Math.floor(floor) - 1, maxLayer);
+            lastSingleLayer = activeLayer;
+        } else {
+            activeLayer = -1;
+            lastSingleLayer = -1;
+        }
+    }
+
+    // ズーム（0以下・非数は無視し、極端な値は妥当な範囲へ丸める）
+    if (Number.isFinite(zoom) && zoom > 0) {
+        scale = Math.min(20, Math.max(0.01, zoom));
+    }
+
+    // 平面／立体（未知の表示種別は平面として扱う）。
+    // 立体の回転方向は含めないため初期方向「南」に戻す。
+    const solid = mode === '3d';
+    if (typeof setProjection3D === 'function') setProjection3D(solid);
+    else projection3D = solid;
+    if (solid) isoRotationStep = ISO_INITIAL_STEP;
+
+    // 位置（画面中心の地上ワールド位置）
+    if (Number.isFinite(centerX) && Number.isFinite(centerY) &&
+            typeof centerViewOnWorldGround === 'function') {
+        centerViewOnWorldGround({ x: centerX, y: centerY });
+    }
+
+    if (typeof clearSelectionOutsideCurrentLayer === 'function') {
+        clearSelectionOutsideCurrentLayer();
+    }
+    updateDisplayStateUI();
+    drawAll();
+}
+
+// 旧 view クエリ（ズーム＋中心）の復元。平面・全階で開く。
+function applyLegacyViewQueryValue(value) {
+    resetDisplayStateForLegacyLink();
+    const [s, cx, cy] = String(value).split(',').map(Number);
+    if (Number.isFinite(s) && Number.isFinite(cx) &&
+            Number.isFinite(cy) && s > 0) {
+        scale = s;
+        // ワールド中心 → canvasOffset に逆変換（旧形式の定義どおり）
+        canvasOffsetX = -cx * scale;
+        canvasOffsetY =  cy * scale;
+    }
+    updateDisplayStateUI();
+    drawAll();
 }
 
 function copyURLToClipboard() {
@@ -122,7 +234,7 @@ function fallbackCopyTextToClipboard(text) {
 
 function shareToTwitter() {
     const url = getLayoutURL();
-    const text = 'プラレールレイアウトを作りました！';
+    const text = 'ToyTrainレイアウトを作りました！';
     const twitterURL = `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`;
     window.open(twitterURL, '_blank');
 }
@@ -150,21 +262,22 @@ function loadFromURL() {
         }
     }
 
-    // ビューポート復元（scale + ワールド中心座標 → canvasOffset変換）
+    // 表示情報はレイアウト読込後（全階リセット後）に適用する。
+    // disp があればそれを優先し、なければ旧 view を復元する。
+    // どちらもない旧リンクは従来どおり平面・全階で開く。
+    const dispParam = params.get('disp');
     const viewParam = params.get('view');
-    if (viewParam) {
-        try {
-            const [s, cx, cy] = decodeURIComponent(viewParam).split(',').map(Number);
-            if (!isNaN(s) && !isNaN(cx) && !isNaN(cy) && s > 0) {
-                scale = s;
-                // ワールド中心 → canvasOffset に逆変換
-                canvasOffsetX = -cx * scale;
-                canvasOffsetY =  cy * scale;
-                drawAll();
-            }
-        } catch (e) {
-            console.error('ビューポート復元エラー:', e);
+    try {
+        if (dispParam !== null) {
+            applyDisplayQueryValue(dispParam);
+        } else if (viewParam !== null) {
+            applyLegacyViewQueryValue(viewParam);
+        } else if (layoutData) {
+            resetDisplayStateForLegacyLink();
+            drawAll();
         }
+    } catch (e) {
+        console.error('表示情報復元エラー:', e);
     }
 }
 

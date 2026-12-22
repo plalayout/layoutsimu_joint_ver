@@ -1,9 +1,10 @@
 <!DOCTYPE html>
+<!-- 履歴用旧版（v50.23）。現行版ではない。現行単一HTMLは dist/toytrain-sim-single.html。名称表記は2026-12-22にToyTrainへ置換した。 -->
 <html lang="ja">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>プラレールレイアウトシミュレータ v50.23</title>
+    <title>ToyTrainレイアウトシミュレータ v50.23（旧版）</title>
     <style>
         * {
             box-sizing: border-box;
@@ -7609,7 +7610,7 @@ function fallbackCopyTextToClipboard(text) {
 
 function shareToTwitter() {
     const url = getLayoutURL();
-    const text = 'プラレールレイアウトを作りました！';
+    const text = 'ToyTrainレイアウトを作りました！';
     const twitterURL = `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`;
     window.open(twitterURL, '_blank');
 }

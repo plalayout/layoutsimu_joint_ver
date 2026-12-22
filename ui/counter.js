@@ -2,161 +2,247 @@
 // レール数カウンター機能
 // ==========================================
 
-function countRails() {
-    const counter = {};
-    
-    rails.forEach(rail => {
-        let key = '';
-        
-        // クラス名で判定
-        const className = rail.constructor.name;
-        
-        if (className === 'StraightRail') {
-            // 直線系（長さと端点タイプで判別）
-            const length = rail.length || RAIL_LENGTH;
-            const railType = rail.railType || '';
-            
-            if (Math.abs(length - RAIL_LENGTH * 2) < 1) {
-                key = '2倍直線';
-            } else if (Math.abs(length - RAIL_LENGTH * 0.5) < 1) {
-                key = '1/2直線';
-            } else if (Math.abs(length - RAIL_LENGTH * 0.25) < 1) {
-                // 1/4レール（端点タイプで判別）
-                const startType = rail.startType || 'concave';
-                const endType = rail.endType || 'convex';
-                
-                if (railType === 'QuarterCC' || (startType === 'concave' && endType === 'concave')) {
-                    key = '1/4 (凹→凹)';
-                } else if (railType === 'QuarterVV' || (startType === 'convex' && endType === 'convex')) {
-                    key = '1/4 (凸→凸)';
-                } else {
-                    key = '1/4 (凹→凸)';
-                }
-            } else if (Math.abs(length - RAIL_LENGTH / 6) < 1) {
-                // 1/6ジョイント（端点タイプで判別）
-                const startType = rail.startType || 'concave';
-                const endType = rail.endType || 'convex';
-                
-                if (railType === 'SixthCC' || (startType === 'concave' && endType === 'concave')) {
-                    key = '1/6 (凹→凹)';
-                } else if (railType === 'SixthVV' || (startType === 'convex' && endType === 'convex')) {
-                    key = '1/6 (凸→凸)';
-                } else {
-                    key = '1/6 (凹→凸)';
-                }
-            } else {
-                key = '直線';
-            }
-        } else if (className === 'Curve') {
-            // 曲線（半径で判別）
-            if (rail.radius > RAIL_LENGTH + 10) {
-                key = '外側曲線';
-            } else {
-                key = 'カーブ';
-            }
-        } else if (className === 'DoubleLengthCurve') {
-            key = '倍曲線';
-        } else if (className === 'Slide') {
-            key = 'スライド';
-        } else if (className === 'UTurnRail') {
-            key = 'Uターン';
-        } else if (className === 'TurnoutRail') {
-            // ターンアウト（タイプで判別）
-            const type = rail.turnoutType || 'R';
-            key = `ターンアウト (${type}型)`;
-        } else if (className === 'Figure8PointRail') {
-            // 8の字（タイプで判別）
-            const type = rail.pointType || 'R';
-            key = `8の字 (${type}型)`;
-        } else if (className === 'CrossPointRail') {
-            key = '十字ポイント';
-        } else if (className === 'R13PointRail') {
-            // R13（タイプで判別）
-            const type = rail.pointType || 'A';
-            key = `R-13 (${type}型)`;
-        } else if (className === 'R22YPointRail') {
-            // R22（タイプで判別）
-            const type = rail.pointType || 'A';
-            key = `R-22 (${type}型)`;
-        } else if (className === 'R15WidePointRail') {
-            // R15（タイプで判別）
-            const type = rail.pointType || 'A';
-            key = `R-15 (${type}型)`;
-        } else if (className === 'R17ThreewayRail') {
-            // R-17三方向ポイント（タイプで判別）
-            const type = rail.ThreewayType || 'B';
-            key = `R-17三方向 (${type}型)`;
-        } else if (className === 'R30TrianglePointRail') {
-            key = 'R-30三角';
-        } else if (className === 'DoubleTrackRail') {
-            key = '複線直線';
-        } else if (className === 'DoubleCurveRail') {
-            key = '複線カーブ';
-        } else if (className === 'DoubleTrackCrossoverRail') {
-            key = '複線渡り';
-        } else if (className === 'DoubleTrackTurnoutRail') {
-            // 複線ターンアウト（単線→複線分岐）
+// 旗と凸凸Jointはゼロ長部品のため、レール合計には含めず別枠で数える。
+const COUNTER_NON_RAIL_CATEGORIES = new Set([
+    '旗（メモ）',
+    '旗（セクション境界）',
+    '凸凸Joint'
+]);
+
+// 表示順。カテゴリ名の前方一致で判定し、未知カテゴリは最後に置く。
+const COUNTER_CATEGORY_ORDER = [
+    '直線', '2倍直線', '1/2直線', 'カスタム直線',
+    'カーブ', '倍曲線', '外側曲線', 'カスタム曲線',
+    'ニュー坂', '坂曲線',
+    'スライド', 'Uターン',
+    'ターンアウト', '8の字', '十字ポイント',
+    'R-13', 'R-22', 'R-15', 'R-17三方向', 'R-30三角',
+    '複線直線', '複線カーブ', '複線渡り', '複線T.O.',
+    '1/4', '1/6',
+    '旗（メモ）', '旗（セクション境界）', '凸凸Joint',
+    'その他'
+];
+
+// 分類には railType を優先する。複合レール等で railType プロパティが
+// ないものは getRailType() を使う。坂レールは getRailType() が基底
+// クラスの値を返すため、必ず railType プロパティを先に見る。
+function counterRailType(rail) {
+    if (rail.railType) return rail.railType;
+    if (typeof rail.getRailType === 'function') {
+        try {
+            return rail.getRailType() || '';
+        } catch (e) {
+            return '';
+        }
+    }
+    return '';
+}
+
+// 1/4・1/6直線を端点の凹凸で分ける。railType の大文字小文字の
+// 表記ゆれ（quarterVV / QuarterVV 等）はここで吸収する。
+function counterFractionCategory(rail, railType, fractionLabel) {
+    const normalized = String(railType).toLowerCase();
+    const startType = rail.startType || 'concave';
+    const endType = rail.endType || 'convex';
+
+    if (normalized.endsWith('cc') ||
+            (startType === 'concave' && endType === 'concave')) {
+        return `${fractionLabel} (凹→凹)`;
+    }
+    if (normalized.endsWith('vv') ||
+            (startType === 'convex' && endType === 'convex')) {
+        return `${fractionLabel} (凸→凸)`;
+    }
+    return `${fractionLabel} (凹→凸)`;
+}
+
+function counterCategory(rail) {
+    const railType = counterRailType(rail);
+    const normalized = String(railType).toLowerCase();
+
+    switch (railType) {
+        // 坂レール。ニュー坂は表裏で分けず1分類、坂曲線はA/B別。
+        case 'slopeStr':
+            return 'ニュー坂';
+        case 'slopeCurve':
+            return `坂曲線 (${rail.slopeType === 'A' ? 'A' : 'B'}型)`;
+
+        // 直線系
+        case 'straight':
+            return '直線';
+        case 'doubleStraight':
+            return '2倍直線';
+        case 'halfStraight':
+            return '1/2直線';
+        case 'customStraight':
+            return 'カスタム直線';
+
+        // 曲線系。倍曲線は Curve の railType で判別する。
+        case 'curve':
+            return 'カーブ';
+        case 'doubleLengthCurve':
+            return '倍曲線';
+        case 'outerCurve':
+            return '外側曲線';
+        case 'customCurve':
+            return 'カスタム曲線';
+
+        case 'slide':
+            return 'スライド';
+        case 'uturn':
+            return 'Uターン';
+
+        // ポイント類
+        case 'turnout':
+            return `ターンアウト (${rail.turnoutType || 'R'}型)`;
+        case 'figure8':
+            return `8の字 (${rail.pointType || 'R'}型)`;
+        case 'crossPoint':
+            return '十字ポイント';
+        case 'r13':
+            return `R-13 (${rail.pointType || 'A'}型)`;
+        case 'r22':
+            return `R-22 (${rail.pointType || 'A'}型)`;
+        case 'r15':
+            return `R-15 (${rail.pointType || 'A'}型)`;
+        case 'r17':
+            return `R-17三方向 (${rail.ThreewayType || 'B'}型)`;
+        case 'r30':
+            return 'R-30三角';
+
+        // 複線類
+        case 'doubleTrack':
+            return '複線直線';
+        case 'doubleCurve':
+            return '複線カーブ';
+        case 'doubleCrossover':
+            return '複線渡り';
+        case 'doubleTurnout': {
             const dir = rail.direction || 'left';
             const rev = rail.isReversed ? '裏' : '表';
-            key = `複線T.O. (${dir === 'left' ? '左' : '右'}${rev})`;
-        } else {
-            key = 'その他';
+            return `複線T.O. (${dir === 'left' ? '左' : '右'}${rev})`;
         }
-        
+
+        // ゼロ長部品（レール合計とは別枠）
+        case 'flag':
+            return rail.breakGroup ? '旗（セクション境界）' : '旗（メモ）';
+        case 'concavejoint':
+            return '凸凸Joint';
+    }
+
+    if (normalized.startsWith('quarter')) {
+        return counterFractionCategory(rail, railType, '1/4');
+    }
+    if (normalized.startsWith('sixth')) {
+        return counterFractionCategory(rail, railType, '1/6');
+    }
+
+    // railType が欠けた既存データ向けのフォールバック。
+    // 標準寸法の直線・曲線だけを従来分類へ寄せ、それ以外はその他にする。
+    const length = rail.length || 0;
+    if (Math.abs(length - RAIL_LENGTH * 2) < 1) return '2倍直線';
+    if (Math.abs(length - RAIL_LENGTH * 0.5) < 1) return '1/2直線';
+    if (Math.abs(length - RAIL_LENGTH * 0.25) < 1) {
+        return counterFractionCategory(rail, railType, '1/4');
+    }
+    if (Math.abs(length - RAIL_LENGTH / 6) < 1) {
+        return counterFractionCategory(rail, railType, '1/6');
+    }
+    if (Math.abs(length - RAIL_LENGTH) < 1) return '直線';
+    if (rail.radius > RAIL_LENGTH + 10) return '外側曲線';
+    if (rail.radius) return 'カーブ';
+
+    return 'その他';
+}
+
+function countRails() {
+    const counter = {};
+
+    rails.forEach(rail => {
+        const key = counterCategory(rail);
         counter[key] = (counter[key] || 0) + 1;
     });
-    
+
     return counter;
+}
+
+function counterCategoryRank(name) {
+    const index = COUNTER_CATEGORY_ORDER.findIndex(prefix =>
+        name.startsWith(prefix));
+    return index === -1 ? COUNTER_CATEGORY_ORDER.length : index;
 }
 
 function displayRailCounter() {
     const counter = countRails();
     const container = document.getElementById('railCounterContent');
     container.innerHTML = '';
-    
-    // ソートして表示
+
     const sorted = Object.entries(counter).sort((a, b) => {
-        // カテゴリ順にソート
-        const order = [
-            '直線', '2倍直線', '1/2直線',
-            'カーブ', '倍曲線', '外側曲線',
-            'スライド',
-            'Uターン',
-            'ターンアウト', '8の字', '十字ポイント',
-            'R-13', 'R-22', 'R-15','R-17', 'R-30三角',
-            '複線直線', '複線カーブ', '複線渡り', '複線T.O.',
-            '1/4', '1/6'
-        ];
-        
-        const aPrefix = a[0].split(' ')[0];
-        const bPrefix = b[0].split(' ')[0];
-        const aIndex = order.findIndex(o => aPrefix.includes(o) || o.includes(aPrefix));
-        const bIndex = order.findIndex(o => bPrefix.includes(o) || o.includes(bPrefix));
-        
-        if (aIndex !== bIndex) {
-            return aIndex - bIndex;
-        }
-        return a[0].localeCompare(b[0]);
+        const rankDiff = counterCategoryRank(a[0]) - counterCategoryRank(b[0]);
+        if (rankDiff !== 0) return rankDiff;
+        return a[0].localeCompare(b[0], 'ja');
     });
-    
+
     sorted.forEach(([name, count]) => {
         const item = document.createElement('div');
         item.style.padding = '4px 8px';
-        item.style.background = 'white';
+        item.style.background = COUNTER_NON_RAIL_CATEGORIES.has(name)
+            ? '#eef3f8' : 'white';
         item.style.borderRadius = '3px';
-        item.innerHTML = `<strong>${name}</strong>: ${count}本`;
+        const unit = COUNTER_NON_RAIL_CATEGORIES.has(name) ? '個' : '本';
+        item.innerHTML = `<strong>${name}</strong>: ${count}${unit}`;
         container.appendChild(item);
     });
-    
-    // 合計
-    const total = Object.values(counter).reduce((sum, val) => sum + val, 0);
+
+    // レール合計には旗・凸凸Jointを含めず、別枠で合計する。
+    let railTotal = 0;
+    let nonRailTotal = 0;
+    Object.entries(counter).forEach(([name, count]) => {
+        if (COUNTER_NON_RAIL_CATEGORIES.has(name)) {
+            nonRailTotal += count;
+        } else {
+            railTotal += count;
+        }
+    });
+
     const totalItem = document.createElement('div');
     totalItem.style.padding = '4px 8px';
     totalItem.style.background = '#fffacd';
     totalItem.style.borderRadius = '3px';
     totalItem.style.fontWeight = 'bold';
-    totalItem.innerHTML = `合計: ${total}本`;
+    totalItem.innerHTML = `レール合計: ${railTotal}本`;
     container.appendChild(totalItem);
+
+    if (nonRailTotal > 0) {
+        const nonRailItem = document.createElement('div');
+        nonRailItem.style.padding = '4px 8px';
+        nonRailItem.style.background = '#eef3f8';
+        nonRailItem.style.borderRadius = '3px';
+        nonRailItem.style.fontWeight = 'bold';
+        nonRailItem.innerHTML = `別枠（旗・凸凸Joint）: ${nonRailTotal}個`;
+        container.appendChild(nonRailItem);
+    }
+
+    // 橋脚はレール合計・別枠とは分けて表示する。
+    // 階層表示や描画軽減にかかわらず全レールを対象に集計し、
+    // 橋脚が1個もない場合は既存カテゴリと同様に表示しない。
+    const pierCounts = typeof countPierParts === 'function'
+        ? countPierParts(rails)
+        : { block: 0, doubleBlock: 0, mini: 0 };
+    [
+        ['ブロック橋脚', pierCounts.block],
+        ['複線ブロック橋脚', pierCounts.doubleBlock],
+        ['ミニブロック橋脚', pierCounts.mini]
+    ].forEach(([name, count]) => {
+        if (!(count > 0)) return;
+        const item = document.createElement('div');
+        item.style.padding = '4px 8px';
+        item.style.background = '#fff2b8';
+        item.style.borderRadius = '3px';
+        item.style.fontWeight = 'bold';
+        item.innerHTML = `<strong>${name}</strong>: ${count}個`;
+        container.appendChild(item);
+    });
 }
 
 // トグルボタン
