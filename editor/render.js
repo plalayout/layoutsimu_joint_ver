@@ -158,7 +158,7 @@ function getRailLayerVisibility(rail, layer = activeLayer) {
     return layerVisibilityForFloorZ(getRailFloorZ(rail), layer);
 }
 
-// 2D編集でレール本体を選択できるか（2026-12-22松岡さん指示）。
+// 2D編集でレール本体を選択できるか（2026-12-22plalayout指示）。
 // 単階表示では所属階＝表示階の通常表示レールだけを対象とし、
 // dim（下の所属階）・hidden（上の所属階）はドラッグ・メニュー・
 // 削除・旗編集の対象にしない。全階表示では従来どおり全レールが対象。
@@ -653,8 +653,8 @@ function drawSlopeRailProjected(rail) {
 // ブロック橋脚（1層）と坂曲線付属部を柱2本＋上部（梁・受け面）の
 // ゲート型（ピラー表示）とする。ブロック橋脚は1段ごとに、
 // その段を8分割した一番上（1/8層）を直方体（梁・受け面）とし、
-// それより下はピラー表示とする（松岡さん指示。これが完成形）。
-// ミニ橋脚（1/4層）だけは直方体一つで表示する（松岡さん指示。
+// それより下はピラー表示とする（plalayout指示。これが完成形）。
+// ミニ橋脚（1/4層）だけは直方体一つで表示する（plalayout指示。
 // その分だけ開口部は塞がる）。全パーツ直方体一つ（'block'）は
 // 比較用に残すのみ。区間分割による局所深度ソートはどの形状でも
 // 共通に使える。
@@ -671,7 +671,7 @@ const PIER_BLOCK_HALF_WIDTH = 14; // 直方体: 横方向（レール直交方�
                                   // （柱中心±11＋柱太さ6の外端±14に合わせる）
 const PIER_BLOCK_HALF_DEPTH = 5;  // 直方体: 縦方向（進行方向）の半奥行き
                                   // （平面図の付属部ブロック縦10に合わせる）
-const PIER_COLOR = '#ffd21f';       // 橋脚の黄色（プラレール橋脚）
+const PIER_COLOR = '#ffd21f';       // 橋脚の黄色（橋脚）
 const PIER_COLOR_NEAR = '#ffd21f';  // ゲート型: 手前柱
 const PIER_COLOR_FAR = '#e3a008';   // ゲート型: 奥柱（黄色系の陰影）
 const PIER_EDGE_COLOR = 'rgba(146,96,0,0.75)';
@@ -1123,7 +1123,7 @@ function drawSupportFace(face) {
 // 対象はブロック橋脚と坂曲線付属部（ミニ橋脚は直方体表示）。
 // 柱は中心±11に横6×縦10。梁は横28×縦10の直方体で、
 // ブロック橋脚では1段ごとに、その段を8分割した一番上
-// （上端から1/8層分）に付ける（松岡さん指示。これが完成形で、
+// （上端から1/8層分）に付ける（plalayout指示。これが完成形で、
 // 開口部は段ごとに上部直方体で区切られる）。坂曲線付属部では
 // 従来どおり最上部に付ける。梁より下の開口部は横16（内端±8）で、
 // レール幅14の電車が通れる。
@@ -1390,7 +1390,7 @@ function supportPierCells(supports) {
     return cells;
 }
 
-// 高さ区間ごとの単線／複線ペアリング（2026-12-22松岡さん指定）。
+// 高さ区間ごとの単線／複線ペアリング（2026-12-22plalayout指定）。
 // ある区間で複線間隔に並ぶ2つの支持部が両方存在すれば複線、
 // 片側だけが続く区間は単線とする。上部が複線なら、その両脚が
 // 下まで降りるため、下部に単線ジョイントがあっても下部区間も
@@ -1533,7 +1533,7 @@ function supportLegRuns(pier, part, baseZ, topZ) {
     return runs;
 }
 
-// 複線橋脚の柱省略（2026-12-20松岡さん決定、
+// 複線橋脚の柱省略（2026-12-20plalayout決定、
 // 2026-12-22に高さ区間ごとの判定へ修正）:
 // 複線の線間隔（D_TRACK_WIDTH=22）は橋脚柱の中心間隔（±11＝22）と
 // 等しいため、隣り合う2線のジョイントに単線ゲート型を1基ずつ付けると
@@ -1554,7 +1554,7 @@ function markOverlappingPierLegs(piers) {
     return piers;
 }
 
-// 橋脚の種類別集計（2026-12-22松岡さん決定）。
+// 橋脚の種類別集計（2026-12-22plalayout決定）。
 // 描画用の面・柱ではなく、buildSupportStacks で一度だけ生成した
 // 物理的な支持部を数える。階層表示や描画軽減にかかわらず全レールが対象。
 //
@@ -1792,7 +1792,7 @@ function drawPier(pier) {
 
 // アイソメ用ジョイント表示: 投影した端点に小円を描く
 // 凸=レール色で塗る、凹=白抜き。平面図形のジョイント形状は投影で歪むため使わない。
-const ISO_JOINT_RADIUS = 2.8; // 従来3.5から20%小さくした（松岡さん指示）
+const ISO_JOINT_RADIUS = 2.8; // 従来3.5から20%小さくした（plalayout指示）
 function drawIsoJoint(rail, ep) {
     const pp = projectPoint(ep.x, ep.y, ep.z);
     const isConvex = ep.type ? ep.type === 'convex'
@@ -2158,7 +2158,7 @@ function drawAll() {
 
 	// 追加原点マーカーは selectedEndpoint の有無に依存せず、
 	// 次のレール追加で実際に使う進行状態（getLastEndpoint）から
-	// 毎回導出して原則常時表示する（2026-12-22松岡さん指示）。
+	// 毎回導出して原則常時表示する（2026-12-22plalayout指示）。
 	// レールがなければ最初の1本の配置原点を表示する。
 	// スクリーンショット用トグルで非表示にできる。
 	if (showPlacementMarker && typeof getLastEndpoint === 'function') {

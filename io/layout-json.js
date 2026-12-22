@@ -1,6 +1,6 @@
 // ========================================
 // 3D情報IO 第1層（rails層）JSON export/import
-// 仕様: plarail-3d-io-spec-draft.md（2026-12-17）
+// 仕様: SPEC.md §1（3D情報IO）
 // - 第1層 rails のみ（derived層は次段階）
 // - type/options は getRailType()/getRailOptions() を基本とし、
 //   往復に不足する情報のみ補完する（下記コメント参照）

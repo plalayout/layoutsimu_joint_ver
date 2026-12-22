@@ -185,7 +185,7 @@ document.addEventListener('keydown', (e) => {
 // ショートカット実行
 function executeShortcutBuffer(input) {
     // @座標指定で始まる入力は保存レイアウトの読込として扱い、
-    // 階層表示を全階層表示へリセットする（2026-12-20松岡さん指示）。
+    // 階層表示を全階層表示へリセットする（2026-12-20plalayout指示）。
     // 保存形式（saveLayoutAsShortcut）は @x,y,angle: で始まる。
     // @なしの通常ショートカットは編集中のレール追加なので、
     // 単階層表示のまま置けるよう階層表示は変えない。

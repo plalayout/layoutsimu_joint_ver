@@ -12,7 +12,7 @@ function saveLayout() {
 // ========================================
 
 // 保存ファイル読込時は階層表示を全階層表示へリセットする
-// （2026-12-20松岡さん指示）。4階表示のまま2階までのセットを
+// （2026-12-20plalayout指示）。4階表示のまま2階までのセットを
 // 読み込むと、なにもない階を表示した状態になるため。
 // 表示ラベル（layer-display）も合わせて更新する。
 function resetLayerDisplay() {
@@ -78,7 +78,7 @@ function loadFromSlot(slot) {
 
 // URL共有機能
 // 表示情報はレイアウト文字列とは別クエリ disp に入れる
-// （2026-12-22松岡さん決定）。形式は
+// （2026-12-22plalayout決定）。形式は
 //   disp=<2d|3d>,<中心x>,<中心y>,<ズーム>,<all|階数>
 // 例: disp=3d,120.5,-40,1.25,all / disp=2d,0,0,0.8,2
 // 中心は画面中心に表示されている地上（z=0）のワールド位置、
@@ -234,7 +234,7 @@ function fallbackCopyTextToClipboard(text) {
 
 function shareToTwitter() {
     const url = getLayoutURL();
-    const text = 'プラレールレイアウトを作りました！';
+    const text = 'ToyTrainレイアウトを作りました！';
     const twitterURL = `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`;
     window.open(twitterURL, '_blank');
 }
