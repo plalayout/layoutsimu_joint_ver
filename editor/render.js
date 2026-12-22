@@ -158,6 +158,49 @@ function getRailLayerVisibility(rail, layer = activeLayer) {
     return layerVisibilityForFloorZ(getRailFloorZ(rail), layer);
 }
 
+// 2D編集でレール本体を選択できるか（2026-12-22松岡さん指示）。
+// 単階表示では所属階＝表示階の通常表示レールだけを対象とし、
+// dim（下の所属階）・hidden（上の所属階）はドラッグ・メニュー・
+// 削除・旗編集の対象にしない。全階表示では従来どおり全レールが対象。
+// 端点タップによる設置マーカー選択は別扱いで、dim端点は従来どおり選べる。
+function isRailSelectableInCurrentLayer(rail) {
+    return !!rail && rails.includes(rail) &&
+        getRailLayerVisibility(rail) === 'normal';
+}
+
+// 階切替・読込・削除・undo/redo後に、表示階外または消えたレールへの
+// 選択・メニュー・ドラッグ参照を残さない。設置マーカーの進行状態
+// （railProgression / LastselectedShape）は追加原点として別に扱うため、
+// ここでは消さない（消えたレールへの参照は getLastEndpoint 側で正規化）。
+function clearSelectionOutsideCurrentLayer() {
+    if (selectedShape && !isRailSelectableInCurrentLayer(selectedShape)) {
+        selectedShape = null;
+    }
+    if (typeof fsMenuTargetRail !== 'undefined' && fsMenuTargetRail &&
+            !isRailSelectableInCurrentLayer(fsMenuTargetRail)) {
+        fsMenuTargetRail = null;
+        if (typeof fsMenuOpen !== 'undefined') fsMenuOpen = false;
+    }
+    if (typeof dragging !== 'undefined' && dragging &&
+            !isRailSelectableInCurrentLayer(dragging)) {
+        dragging = null;
+        if (typeof draggingGroup !== 'undefined') draggingGroup = null;
+        if (typeof ghostOffset !== 'undefined') ghostOffset = null;
+        if (typeof isPanning !== 'undefined') isPanning = false;
+        if (typeof dragHistoryToken !== 'undefined') dragHistoryToken = null;
+    }
+    if (typeof longPressState !== 'undefined' && longPressState &&
+            longPressState.targetShape &&
+            !isRailSelectableInCurrentLayer(longPressState.targetShape)) {
+        longPressState.targetShape = null;
+    }
+    if (typeof document !== 'undefined' && document.querySelectorAll) {
+        document.querySelectorAll('.context-menu').forEach(menu => {
+            menu.style.display = 'none';
+        });
+    }
+}
+
 // 多階層アイコンを出すべきレールか。通常表示のレールに加え、
 // 上の階表示で dim になっているが表示階まで届く坂レールにも出し、
 // 接続先（下の所属階）が分かるようにする。
@@ -621,7 +664,6 @@ const PIER_COLUMN_WIDTH = 6;    // ゲート型: 柱の太さ（横方向）
 const PIER_LEG_HALF_WIDTH = 3;  // ゲート型: 柱の横方向半幅（内端は中心±8、開口幅16）
 const PIER_LEG_HALF_DEPTH = 5;  // ゲート型: 柱の縦方向（進行方向）半奥行き
 const PIER_LEG_OVERLAP_DISTANCE = PIER_COLUMN_WIDTH; // 複線橋脚: 柱中心同士がこの距離未満なら重なるとみなす
-const PIER_LEG_OVERLAP_TOP_TOLERANCE = 0.25; // 複線橋脚: 支持上端の高さ差がこの範囲内なら同じ高さの支持とみなす
 const PIER_LEG_OVERLAP_DIR_DOT = 0.9; // 複線橋脚: 進行方向がほぼ平行（|内積|がこの値超）の場合のみ柱省略の対象
 const PIER_BEAM_HEIGHT_BLOCK = 0.125; // ゲート型: ブロック橋脚1段を8分割した最上部（梁・受け面）の高さ（層）
 const PIER_BEAM_HEIGHT_MINI = 0.10;  // ゲート型: 付属部の上部の高さ（層）
@@ -657,11 +699,15 @@ const SLOPE_ATTACHMENT_EDGE_COLOR = 'rgba(0,32,80,0.85)';
 // 配置の向きは、そのジョイントに集まる端点の進行方向の平均に直交させる
 // （カーブ接続で方向が変わる場合も両レールに対して対称に近づく）。
 // 階層表示で hidden のレールの端点は対象外とし、alpha は最も濃いものに合わせる。
-function collectPiers(railList) {
+// 集計用に includeAllRails を指定した場合は、描画軽減（skipDraw）と
+// 階層表示（dim / hidden）にかかわらず全レールを対象にする。
+function collectPiers(railList, options = {}) {
+    const includeAllRails = !!options.includeAllRails;
     const byKey = new Map();
     railList.forEach(rail => {
-        if (rail.skipDraw) return;
-        const visibility = getRailLayerVisibility(rail);
+        if (!includeAllRails && rail.skipDraw) return;
+        const visibility = includeAllRails
+            ? 'normal' : getRailLayerVisibility(rail);
         if (visibility === 'hidden') return;
         const alpha = visibility === 'dim' ? LAYER_DIM_ALPHA : 1.0;
         const eps = rail.getEndpointsZ();
@@ -1095,14 +1141,19 @@ function supportGateFaceItems(pier, part, abovePart) {
         : 0;
     const legTopZ = part.topZ - beamHeight;
     if (legTopZ > part.baseZ + 1e-9) {
-        // 複線の下で重なる内側柱は省略する（omitLegUs。外側柱と梁で支える）
-        [PIER_HALF_SPAN, -PIER_HALF_SPAN]
-            .filter(u => !(pier.omitLegUs || []).includes(u))
-            .forEach(u => {
-            supportCuboidFaceItems(pier, part, {
-                u, halfW: PIER_LEG_HALF_WIDTH, halfD: PIER_LEG_HALF_DEPTH,
-                baseZ: part.baseZ, topZ: legTopZ, topFace: false
-            }).forEach(item => items.push(item));
+        // 複線区間で重なる内側柱は省略し、単線区間では両柱を描く。
+        // ブロック橋脚パーツの途中でペア状態が変わる場合は、
+        // その高さ境界で柱の描画区間を切り替える。
+        supportLegRuns(pier, part, part.baseZ, legTopZ).forEach(run => {
+            [PIER_HALF_SPAN, -PIER_HALF_SPAN]
+                .filter(u => !run.omitUs.includes(u))
+                .forEach(u => {
+                supportCuboidFaceItems(pier, part, {
+                    u, halfW: PIER_LEG_HALF_WIDTH,
+                    halfD: PIER_LEG_HALF_DEPTH,
+                    baseZ: run.baseZ, topZ: run.topZ, topFace: false
+                }).forEach(item => items.push(item));
+            });
         });
     }
     if (hasBeam) {
@@ -1117,15 +1168,25 @@ function supportGateFaceItems(pier, part, abovePart) {
         // 延ばさないと中央の帯だけが棚状に残り、上面が欠けて
         // 見える。最上段の梁上面は逆に省略柱の中心で止め、
         // 隣の橋脚の上面と重なって欠け状に見えるのを防ぐ
-        const omitUs = pier.omitLegUs || [];
+        // 梁上面の範囲は、この梁の高さ区間と直上の区間の
+        // ペア状態で決める。下が複線・上が単線なら省略柱の中心まで
+        // 延ばし、下が単線・上が複線でも、上の内側柱がない側は
+        // 省略柱の中心（複線の中点）まで露出するものとして描く。
+        // どちらも単線なら上の開口部中央の帯だけに留める。
+        const omitUs = pierOmitLegUsAt(pier, part, part.topZ - 1e-6);
+        const aboveOmitUs = abovePart
+            ? pierOmitLegUsAt(pier, abovePart, abovePart.baseZ + 1e-6)
+            : [];
         const exposedHalfW = PIER_HALF_SPAN - PIER_LEG_HALF_WIDTH;
         const topFaceU1 = abovePart
-            ? (omitUs.includes(-PIER_HALF_SPAN)
+            ? ((omitUs.includes(-PIER_HALF_SPAN) ||
+                aboveOmitUs.includes(-PIER_HALF_SPAN))
                 ? -PIER_HALF_SPAN : -exposedHalfW)
             : (omitUs.includes(-PIER_HALF_SPAN)
                 ? -PIER_HALF_SPAN : -PIER_BLOCK_HALF_WIDTH);
         const topFaceU2 = abovePart
-            ? (omitUs.includes(PIER_HALF_SPAN)
+            ? ((omitUs.includes(PIER_HALF_SPAN) ||
+                aboveOmitUs.includes(PIER_HALF_SPAN))
                 ? PIER_HALF_SPAN : exposedHalfW)
             : (omitUs.includes(PIER_HALF_SPAN)
                 ? PIER_HALF_SPAN : PIER_BLOCK_HALF_WIDTH);
@@ -1158,7 +1219,7 @@ function supportGateFaceItems(pier, part, abovePart) {
 function supportMiniCuboidFaceItems(pier, part) {
     // 複線では最上段ミニ橋脚の上面も省略柱の中心で止め、
     // 隣の橋脚の上面と重なって欠け状に見えるのを防ぐ
-    const omitUs = pier.omitLegUs || [];
+    const omitUs = pierOmitLegUsAt(pier, part, part.baseZ + 1e-6);
     return supportCuboidFaceItems(pier, part, {
         u: 0, halfW: PIER_BLOCK_HALF_WIDTH, halfD: PIER_BLOCK_HALF_DEPTH,
         baseZ: part.baseZ, topZ: part.topZ, topFace: true,
@@ -1259,47 +1320,323 @@ function filterCoincidentPiers(piers) {
     return mergeCoincidentPiers(piers);
 }
 
-// 複線橋脚の柱省略（2026-12-20松岡さん決定）:
-// 複線の線間隔（D_TRACK_WIDTH=22）は橋脚柱の中心間隔（±11＝22）と
-// 等しいため、隣り合う2線のジョイントに単線ゲート型を1基ずつ付けると
-// 内側の柱同士がちょうど同じ位置に重なる。そこで、ほぼ平行で支持上端の
-// 高さがほぼ等しい橋脚同士について、柱中心同士の距離が
-// PIER_LEG_OVERLAP_DISTANCE 未満の柱（内側柱）を両基とも省略し、
-// 外側の柱と上部（梁・受け面）で支える形にする。
-// 判定は幾何条件のみで行うため、複線直線・複線曲線・複線ポイントの
-// ジョイントだけでなく、平行に並んだ単線同士でも同じ条件なら省略される。
-// 向きが異なる交差や高さの違う支持では省略しない。
-// 省略対象は pier.omitLegUs（省略する柱の横方向オフセット u の配列）に
-// 記録し、supportGateFaceItems が柱の描画を省く。梁・ミニ直方体は
-// 従来どおり描くため、描画順・前後関係の仕組みはそのまま使える。
-function markOverlappingPierLegs(piers) {
-    const overallTop = pier =>
-        pier.attachmentAlpha > 0 ? pier.z : pier.topZ;
+// 描画と橋脚集計で共有する物理的な支持部（support stack）の生成。
+// 同一ジョイントは collectPiers で1基にまとめ、同位置・同方向の
+// 上下ジョイントは mergeCoincidentPiers で高さ区間の重ならない
+// 1本の柱に統合する。集計時は includeAllRails で全レールを対象にする。
+function buildSupportStacks(railList, options = {}) {
+    return mergeCoincidentPiers(collectPiers(railList, options));
+}
+
+// 複線橋脚として扱える支持部の候補ペア。描画の内側柱省略と
+// 橋脚集計の複線判定で同じ幾何条件を使う。
+// 条件は、ほぼ平行であることと、柱中心同士の距離が柱太さ未満で
+// あること。支持上端の高さ差は条件にしない。単線／複線の判定は
+// 高さ区間ごとに行うため、上端の高さが違う支持部同士でも、
+// 両方が存在する区間は複線、片側だけの区間は単線になる。
+function pierLegOverlapCandidates(piers) {
     const legPos = (pier, u) => ({
         x: pier.x + pier.dirY * u,
         y: pier.y - pier.dirX * u
     });
-    piers.forEach(pier => { pier.omitLegUs = []; });
+    const candidates = [];
     for (let i = 0; i < piers.length; i++) {
         for (let j = i + 1; j < piers.length; j++) {
             const a = piers[i], b = piers[j];
             if (Math.abs(a.dirX * b.dirX + a.dirY * b.dirY) <=
                     PIER_LEG_OVERLAP_DIR_DOT) continue;
-            if (Math.abs(overallTop(a) - overallTop(b)) >
-                    PIER_LEG_OVERLAP_TOP_TOLERANCE) continue;
             [PIER_HALF_SPAN, -PIER_HALF_SPAN].forEach(ua => {
                 [PIER_HALF_SPAN, -PIER_HALF_SPAN].forEach(ub => {
                     const pa = legPos(a, ua), pb = legPos(b, ub);
-                    if (Math.hypot(pa.x - pb.x, pa.y - pb.y) <
-                            PIER_LEG_OVERLAP_DISTANCE) {
-                        if (!a.omitLegUs.includes(ua)) a.omitLegUs.push(ua);
-                        if (!b.omitLegUs.includes(ub)) b.omitLegUs.push(ub);
+                    const legDistance = Math.hypot(pa.x - pb.x, pa.y - pb.y);
+                    if (legDistance < PIER_LEG_OVERLAP_DISTANCE) {
+                        candidates.push({
+                            a, b, aIndex: i, bIndex: j, ua, ub,
+                            legDistance,
+                            centerDistance: Math.hypot(a.x - b.x, a.y - b.y)
+                        });
                     }
                 });
             });
         }
     }
+    return candidates;
+}
+
+function pierIntervalKey(baseZ, topZ) {
+    return Math.round(baseZ * 1000) + ',' + Math.round(topZ * 1000);
+}
+
+// 支持部の橋脚パーツを1/4層ごとの高さ区間（セル）に分ける。
+// 坂曲線付属部はレール側部品なのでセルを作らず、その区間では
+// ペアリングもしない。
+function supportPierCells(supports) {
+    const cells = [];
+    supports.forEach((support, supportIndex) => {
+        pierSupportParts(support).forEach(part => {
+            if (part.kind === 'attachment' ||
+                    part.partType === 'attachment') return;
+            let baseZ = part.baseZ;
+            while (baseZ < part.topZ - 1e-9) {
+                const topZ = Math.min(part.topZ, baseZ + 0.25);
+                cells.push({
+                    support, supportIndex, part, baseZ, topZ,
+                    pairedPairKey: null
+                });
+                baseZ = topZ;
+            }
+        });
+    });
+    return cells;
+}
+
+// 高さ区間ごとの単線／複線ペアリング（2026-12-22松岡さん指定）。
+// ある区間で複線間隔に並ぶ2つの支持部が両方存在すれば複線、
+// 片側だけが続く区間は単線とする。上部が複線なら、その両脚が
+// 下まで降りるため、下部に単線ジョイントがあっても下部区間も
+// 複線になる（両支持部ともその区間に存在するため自然にそうなる）。
+// 下が複線・中間が単線・上が複線の場合も、上部複線の両脚が
+// 中間区間を通るため全区間が複線になる。
+// ペアリングは区間ごとに1対1とし、3本以上の平行線でも同じ区間で
+// 1つの支持部が複数ペアに入らない。割当結果は各支持部の
+// pairedLegIntervals（区間キー → {pairKey, partnerIndex, omitUs}）に
+// 記録し、集計と描画の内側柱省略で共有する。
+function assignPierPairings(supports) {
+    supports.forEach(support => {
+        support.pairedLegIntervals = new Map();
+        support.omitLegUs = [];
+    });
+    const cells = supportPierCells(supports);
+    const cellsByInterval = new Map();
+    cells.forEach(cell => {
+        const key = pierIntervalKey(cell.baseZ, cell.topZ);
+        if (!cellsByInterval.has(key)) cellsByInterval.set(key, []);
+        cellsByInterval.get(key).push(cell);
+    });
+
+    // 支持部ペアごとに、最も近い柱同士の候補を代表として残す。
+    // 省略する柱は、そのペアで重なる柱すべてを記録する。
+    const pairByKey = new Map();
+    const omitUsByPair = new Map();
+    pierLegOverlapCandidates(supports).forEach(candidate => {
+        const key = candidate.aIndex + ',' + candidate.bIndex;
+        if (!omitUsByPair.has(key)) {
+            omitUsByPair.set(key, { a: new Set(), b: new Set() });
+        }
+        omitUsByPair.get(key).a.add(candidate.ua);
+        omitUsByPair.get(key).b.add(candidate.ub);
+        const current = pairByKey.get(key);
+        if (!current ||
+                candidate.legDistance < current.legDistance - 1e-9 ||
+                (Math.abs(candidate.legDistance - current.legDistance) <= 1e-9 &&
+                 candidate.centerDistance < current.centerDistance)) {
+            pairByKey.set(key, candidate);
+        }
+    });
+    const candidatePairs = [...pairByKey.values()];
+
+    // ペアの並び順は入力順に依存させない。平行線が3本以上ある場合も、
+    // 端から順にペアリングされやすいよう座標で安定させる。
+    const pairSortKey = pair => {
+        const points = [supports[pair.aIndex], supports[pair.bIndex]]
+            .map(pier => [pier.x, pier.y])
+            .sort((p, q) => (p[0] - q[0]) || (p[1] - q[1]));
+        return [pair.legDistance, pair.centerDistance,
+                points[0][0], points[0][1], points[1][0], points[1][1]];
+    };
+    const comparePairs = (a, b) => {
+        const ka = pairSortKey(a), kb = pairSortKey(b);
+        for (let i = 0; i < ka.length; i++) {
+            if (Math.abs(ka[i] - kb[i]) > 1e-9) return ka[i] - kb[i];
+        }
+        return 0;
+    };
+
+    cellsByInterval.forEach((intervalCells, intervalKey) => {
+        const cellBySupport = new Map(
+            intervalCells.map(cell => [cell.supportIndex, cell]));
+        const edges = candidatePairs
+            .filter(pair => cellBySupport.has(pair.aIndex) &&
+                            cellBySupport.has(pair.bIndex))
+            .sort(comparePairs);
+        const usedSupports = new Set();
+        edges.forEach(pair => {
+            if (usedSupports.has(pair.aIndex) ||
+                    usedSupports.has(pair.bIndex)) return;
+            usedSupports.add(pair.aIndex);
+            usedSupports.add(pair.bIndex);
+            const pairKey = pair.aIndex + ',' + pair.bIndex;
+            cellBySupport.get(pair.aIndex).pairedPairKey = pairKey;
+            cellBySupport.get(pair.bIndex).pairedPairKey = pairKey;
+            const omitUs = omitUsByPair.get(pairKey);
+            const aOmitUs = [...omitUs.a];
+            const bOmitUs = [...omitUs.b];
+            supports[pair.aIndex].pairedLegIntervals.set(intervalKey, {
+                pairKey, partnerIndex: pair.bIndex, omitUs: aOmitUs
+            });
+            supports[pair.bIndex].pairedLegIntervals.set(intervalKey, {
+                pairKey, partnerIndex: pair.aIndex, omitUs: bOmitUs
+            });
+            aOmitUs.forEach(u => {
+                if (!supports[pair.aIndex].omitLegUs.includes(u)) {
+                    supports[pair.aIndex].omitLegUs.push(u);
+                }
+            });
+            bOmitUs.forEach(u => {
+                if (!supports[pair.bIndex].omitLegUs.includes(u)) {
+                    supports[pair.bIndex].omitLegUs.push(u);
+                }
+            });
+        });
+    });
+    return cells;
+}
+
+// 指定した高さを含む区間で省略する柱のオフセット一覧。
+// 坂曲線付属部ではペアリングしないため常に空。
+function pierOmitLegUsAt(pier, part, z) {
+    if (!part || part.kind === 'attachment' ||
+            part.partType === 'attachment') return [];
+    if (!pier.pairedLegIntervals) return [];
+    for (const [key, info] of pier.pairedLegIntervals) {
+        const [baseZ, topZ] = key.split(',').map(v => Number(v) / 1000);
+        if (z >= baseZ - 1e-9 && z < topZ - 1e-9) return info.omitUs;
+    }
+    return [];
+}
+
+// 柱描画を、ペア状態（省略する柱）が同じ連続区間ごとにまとめる。
+// ブロック橋脚パーツの途中で複線→単線に切り替わる場合も、
+// その境界で柱省略を切り替えられるようにする。
+function supportLegRuns(pier, part, baseZ, topZ) {
+    const boundaries = [baseZ];
+    let z = Math.ceil((baseZ + 1e-9) / 0.25) * 0.25;
+    while (z < topZ - 1e-9) {
+        boundaries.push(z);
+        z += 0.25;
+    }
+    boundaries.push(topZ);
+    const runs = [];
+    for (let i = 0; i + 1 < boundaries.length; i++) {
+        const runBaseZ = boundaries[i], runTopZ = boundaries[i + 1];
+        if (!(runTopZ > runBaseZ + 1e-9)) continue;
+        const omitUs = pierOmitLegUsAt(
+            pier, part, (runBaseZ + runTopZ) / 2);
+        const last = runs[runs.length - 1];
+        if (last && last.omitUs.length === omitUs.length &&
+                last.omitUs.every(u => omitUs.includes(u))) {
+            last.topZ = runTopZ;
+        } else {
+            runs.push({ baseZ: runBaseZ, topZ: runTopZ, omitUs });
+        }
+    }
+    return runs;
+}
+
+// 複線橋脚の柱省略（2026-12-20松岡さん決定、
+// 2026-12-22に高さ区間ごとの判定へ修正）:
+// 複線の線間隔（D_TRACK_WIDTH=22）は橋脚柱の中心間隔（±11＝22）と
+// 等しいため、隣り合う2線のジョイントに単線ゲート型を1基ずつ付けると
+// 内側の柱同士がちょうど同じ位置に重なる。そこで、ほぼ平行な
+// 支持部同士について、高さ区間ごとにペアリングし、複線区間では
+// 柱中心同士の距離が PIER_LEG_OVERLAP_DISTANCE 未満の柱（内側柱）を
+// 両基とも省略して、外側の柱と上部（梁・受け面）で支える形にする。
+// その上へ片側だけが続く単線区間では両柱を描く。判定は幾何条件と
+// 区間内の支持部存在のみで行うため、複線直線・複線曲線・複線ポイントの
+// ジョイントだけでなく、平行に並んだ単線同士でも同じ条件なら省略される。
+// 向きが異なる交差では省略しない。
+// 省略対象は pier.pairedLegIntervals（区間ごとの割当）に記録し、
+// supportGateFaceItems が区間ごとに柱の描画を省く。梁・ミニ直方体の
+// 上面範囲も区間のペア状態に合わせるため、描画順・前後関係の
+// 仕組みはそのまま使える。
+function markOverlappingPierLegs(piers) {
+    assignPierPairings(piers);
     return piers;
+}
+
+// 橋脚の種類別集計（2026-12-22松岡さん決定）。
+// 描画用の面・柱ではなく、buildSupportStacks で一度だけ生成した
+// 物理的な支持部を数える。階層表示や描画軽減にかかわらず全レールが対象。
+//
+// 単独支持部は生成されたパーツ列どおり、整数層分をブロック橋脚、
+// 1/4層の端数をミニブロック橋脚として数える。
+// 単線／複線は高さ区間ごとに判定する（assignPierPairings）。
+// ある区間で複線間隔に並ぶ2つの支持部が両方存在すれば複線、
+// その上へ片側だけが続く区間は単線とする。逆に上部が複線で
+// 下部に単線ジョイントがある場合は、上部複線の両脚が下まで
+// 降りるため下部区間も複線になる。下が複線・中間が単線・上が
+// 複線の場合も全区間が複線になる。支持上端の高さ差は判定に使わない。
+// ペアになった連続区間の整数層分を複線ブロック橋脚とし、端数は
+// 両側それぞれミニブロック橋脚として数える。実地では複線橋脚の
+// ミニ橋脚による高さ修正は、ずらして2個使うためである。
+// 坂曲線付属部はレール側部品なので数えず、付属部区間では
+// ペアリングもしない。付属部で区切られた下側・上側の支持区間を
+// それぞれ数える。
+function countPierParts(railList = rails) {
+    const supports = buildSupportStacks(railList, { includeAllRails: true });
+    const counts = { block: 0, doubleBlock: 0, mini: 0 };
+    const cells = assignPierPairings(supports);
+
+    // ペアになった連続区間は、整数層分を複線ブロック橋脚、
+    // 端数を両側分のミニブロック橋脚として数える。
+    const pairedIntervalsByPair = new Map();
+    cells.forEach(cell => {
+        if (!cell.pairedPairKey) return;
+        if (!pairedIntervalsByPair.has(cell.pairedPairKey)) {
+            pairedIntervalsByPair.set(cell.pairedPairKey, new Map());
+        }
+        const intervals = pairedIntervalsByPair.get(cell.pairedPairKey);
+        const key = Math.round(cell.baseZ * 1000) + ',' +
+                    Math.round(cell.topZ * 1000);
+        intervals.set(key, { baseZ: cell.baseZ, topZ: cell.topZ });
+    });
+    pairedIntervalsByPair.forEach(intervalMap => {
+        const intervals = [...intervalMap.values()]
+            .sort((a, b) => a.baseZ - b.baseZ);
+        let runLength = 0;
+        let previousTopZ = null;
+        const flushRun = () => {
+            if (!(runLength > 1e-9)) return;
+            const doubleCount = Math.floor(runLength + 1e-9);
+            counts.doubleBlock += doubleCount;
+            const remainder = runLength - doubleCount;
+            if (remainder > 1e-9) {
+                counts.mini += Math.ceil(remainder / 0.25 - 1e-9) * 2;
+            }
+            runLength = 0;
+        };
+        intervals.forEach(interval => {
+            if (previousTopZ !== null &&
+                    interval.baseZ > previousTopZ + 1e-9) {
+                flushRun();
+            }
+            runLength += interval.topZ - interval.baseZ;
+            previousTopZ = interval.topZ;
+        });
+        flushRun();
+    });
+
+    // ペアにならなかった部分を数える。ブロック橋脚パーツ全体が
+    // ペアにならなかった場合だけ単線ブロック橋脚とし、複線ペアの
+    // 端数として一部が使われたブロック橋脚の残りはミニ橋脚で数える。
+    const cellsByPart = new Map();
+    cells.forEach(cell => {
+        if (!cellsByPart.has(cell.part)) cellsByPart.set(cell.part, []);
+        cellsByPart.get(cell.part).push(cell);
+    });
+    cellsByPart.forEach(partCells => {
+        const part = partCells[0].part;
+        const unpairedCells = partCells.filter(cell => !cell.pairedPairKey);
+        if (unpairedCells.length === 0) return;
+        if (part.partType === 'block' &&
+                unpairedCells.length === partCells.length) {
+            counts.block += 1;
+        } else {
+            counts.mini += unpairedCells.length;
+        }
+    });
+
+    return counts;
 }
 
 // ---- 旧柱2本表現（現在は未使用。ゲート型は supportGateFaceItems） ----
@@ -1583,7 +1920,7 @@ function buildIsoDrawItems(railList) {
                          kind: 'icon', rail, alpha: 1.0 });
         }
     });
-    markOverlappingPierLegs(mergeCoincidentPiers(collectPiers(railList)))
+    markOverlappingPierLegs(buildSupportStacks(railList))
         .forEach(pier => {
         supportDrawItems(pier).forEach(item => items.push(item));
     });
@@ -1819,14 +2156,32 @@ function drawAll() {
 	// 設定を復元
 	useDetailedEndpoints = originalDetailedEndpoints;
 
-	// 選択された端点を赤丸で強調表示
-	if (selectedEndpoint) {
-		ctx.strokeStyle = 'red';
-		ctx.lineWidth = 3;
-		ctx.beginPath();
-		const sep = projectPoint(selectedEndpoint.x, selectedEndpoint.y, selectedEndpoint.z || 0);
-		ctx.arc(sep.x, sep.y, 8, 0, Math.PI * 2);
-		ctx.stroke();
+	// 追加原点マーカーは selectedEndpoint の有無に依存せず、
+	// 次のレール追加で実際に使う進行状態（getLastEndpoint）から
+	// 毎回導出して原則常時表示する（2026-12-22松岡さん指示）。
+	// レールがなければ最初の1本の配置原点を表示する。
+	// スクリーンショット用トグルで非表示にできる。
+	if (showPlacementMarker && typeof getLastEndpoint === 'function') {
+		const marker = getLastEndpoint();
+		if (marker && Number.isFinite(marker.x) && Number.isFinite(marker.y)) {
+			const sep = projectPoint(marker.x, marker.y, marker.z ?? 0);
+			ctx.save();
+			ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+			ctx.lineWidth = 5;
+			ctx.beginPath();
+			ctx.arc(sep.x, sep.y, 8, 0, Math.PI * 2);
+			ctx.stroke();
+			ctx.strokeStyle = 'red';
+			ctx.lineWidth = 3;
+			ctx.beginPath();
+			ctx.arc(sep.x, sep.y, 8, 0, Math.PI * 2);
+			ctx.stroke();
+			ctx.fillStyle = 'red';
+			ctx.beginPath();
+			ctx.arc(sep.x, sep.y, 2, 0, Math.PI * 2);
+			ctx.fill();
+			ctx.restore();
+		}
 	}
 	
 	// ========================================
@@ -1982,7 +2337,12 @@ function drawFsArrows() {
     if (fsMenuOpen) {
         // ≡メニュー展開中: 操作ボタンをレール中心に表示
         const rail = getFsTargetRail();
-        if (!rail) { fsMenuOpen = false; ctx.restore(); return; }
+        if (!rail || !isRailSelectableInCurrentLayer(rail)) {
+            fsMenuOpen = false;
+            fsMenuTargetRail = null;
+            ctx.restore();
+            return;
+        }
         
         // ボタン定義（条件付き表示）
         const btns = getRadialBtnDefs(rail);
@@ -2044,7 +2404,7 @@ function hitTestFsArrows(tx, ty) {
     if (fsMenuOpen) {
         // 放射状メニュー展開中の当たり判定
         const rail = getFsTargetRail();
-        if (!rail) return 'outside';
+        if (!rail || !isRailSelectableInCurrentLayer(rail)) return 'outside';
         
         // ボタン定義（drawFsArrowsと同じロジック）
         const btns = getRadialBtnDefs(rail);
@@ -2127,6 +2487,11 @@ function closeFsMenu() {
 function handleFsArrowTap(hit) {
     if (fsMenuOpen) {
         const rail = getFsTargetRail();
+        if (rail && !isRailSelectableInCurrentLayer(rail)) {
+            closeFsMenu();
+            drawAll();
+            return;
+        }
         if (hit === 'outside') {
             closeFsMenu();
         } else if (rail) {
@@ -2169,7 +2534,13 @@ function handleFsArrowTap(hit) {
     } else if (hit === 'R') {
         addRailByType(_isDouble ? 'doubleCurve' : 'curve', { direction: 'right' });
     } else if (hit === 'M') {
-        fsMenuOpen = true;
+        // ≡メニューは表示階のレールだけを対象にする。追加原点が
+        // 表示階外のレールにある場合はメニューを開かない。
+        if (_rail && isRailSelectableInCurrentLayer(_rail)) {
+            fsMenuTargetRail = _rail;
+            selectedShape = _rail;
+            fsMenuOpen = true;
+        }
         drawAll();
     }
 }

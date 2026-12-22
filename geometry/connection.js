@@ -523,17 +523,25 @@ function deleteRail(rail) {
     const historyToken = (typeof historyBeginSnapshot === 'function')
         ? historyBeginSnapshot() : null;
     const index = rails.indexOf(rail);
-    if (rails.length === 0) fsSrlVisible = false;
     if (index > -1) {
         rails.splice(index, 1);
     }
-    // 削除後の状態管理
+    if (rails.length === 0) fsSrlVisible = false;
+    // 削除後の状態管理（選択・メニュー・追加原点の参照を整える）
+    if (typeof cleanupAfterRailRemoval === 'function') {
+        cleanupAfterRailRemoval(rail);
+    } else {
+        railProgression.rail = null;
+        railProgression.endpointIndex = 1;
+        railProgression.isReversed = false;
+        LastselectedShape = rails.length > 0 ? rails.slice(-1)[0] : null;
+    }
+    // メニュー削除では従来どおり最後のレールへ進行を戻す
     railProgression.rail = null;
     railProgression.endpointIndex = 1;
     railProgression.isReversed = false;
-    if (rails.length > 0 && !railProgression.rail) {
-        LastselectedShape = rails.slice(-1)[0];
-    }
+    LastselectedShape = rails.length > 0 ? rails.slice(-1)[0] : null;
+    if (selectedShape === rail) selectedShape = null;
     if (typeof historyCommitSnapshot === 'function') {
         historyCommitSnapshot(historyToken);
     }
@@ -848,9 +856,11 @@ function snapToClosestEndpoint(shape) {
         const screenY = e.offsetY;
         const world = screenToWorld(screenX, screenY);
 
-        // 旗レールのラベル編集を優先チェック
+        // 旗レールのラベル編集を優先チェック（表示階のものだけ）
         for (const rail of rails) {
-            if (rail instanceof ZeroLengthRailBase && rail.hitTestFlag(screenX, screenY)) {
+            if (rail instanceof ZeroLengthRailBase &&
+                    isRailSelectableInCurrentLayer(rail) &&
+                    rail.hitTestFlag(screenX, screenY)) {
                 const newLabel = prompt('ラベルを入力:', rail.label);
                 if (newLabel !== null && newLabel !== rail.label) {
                     const historyToken = (typeof historyBeginSnapshot === 'function')
@@ -865,16 +875,21 @@ function snapToClosestEndpoint(shape) {
             }
         }
 
-        // 通常レールの削除
-        const historyToken = (typeof historyBeginSnapshot === 'function')
-            ? historyBeginSnapshot() : null;
-        rails.forEach((rect, index) => {
-            if (rect.contains(world.x, world.y)) {
-                rails.splice(index, 1);
+        // 通常レールの削除（表示階で最前面の1本だけ。
+        // 上下同位置の表示階外レールは対象にしない）
+        const target = [...rails].reverse().find(rect =>
+            isRailSelectableInCurrentLayer(rect) &&
+            rect.contains(world.x, world.y));
+        if (target) {
+            const historyToken = (typeof historyBeginSnapshot === 'function')
+                ? historyBeginSnapshot() : null;
+            rails.splice(rails.indexOf(target), 1);
+            if (typeof cleanupAfterRailRemoval === 'function') {
+                cleanupAfterRailRemoval(target);
             }
-        });
-        if (typeof historyCommitSnapshot === 'function') {
-            historyCommitSnapshot(historyToken);
+            if (typeof historyCommitSnapshot === 'function') {
+                historyCommitSnapshot(historyToken);
+            }
         }
         drawAll();
     }); 

@@ -73,6 +73,15 @@ function historyRestoreMarker(marker) {
         fsMenuTargetRail = null;
         if (typeof fsMenuOpen !== 'undefined') fsMenuOpen = false;
     }
+    // undo/redoでは階層表示を変えないため、復元した選択が
+    // 現在の表示階外なら選択・メニュー対象を解除する。
+    // 追加原点マーカー自体は進行状態から導出して表示する。
+    if (typeof normalizePlacementProgression === 'function') {
+        normalizePlacementProgression();
+    }
+    if (typeof clearSelectionOutsideCurrentLayer === 'function') {
+        clearSelectionOutsideCurrentLayer();
+    }
 }
 
 // ---- レール1本の完全保持データ ----

@@ -681,6 +681,21 @@
     cursor: default;
 }
 
+/* 追加原点マーカーの表示／非表示トグル。
+   列の他ボタンと同じく全体の button 規則で min-width:80px
+   （横長画面では90px）になるため、文字だけ小さくして収める。 */
+#zoom-controls #marker-toggle {
+    font-size: 13px;
+    padding: 0;
+    color: #aaa; /* 非表示時は薄墨 */
+}
+
+#zoom-controls #marker-toggle.active {
+    background: rgba(60,60,60,0.92); /* 表示中は濃色 */
+    color: #fff;
+    font-weight: bold;
+}
+
 #iso-rotate-left:disabled,
 #iso-rotate-right:disabled {
     opacity: 0.35;

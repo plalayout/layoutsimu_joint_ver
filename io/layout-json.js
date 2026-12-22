@@ -82,6 +82,9 @@ function importLayoutJSON(json) {
     railProgression.endpointIndex = 1;
     railProgression.isReversed = false;
     LastselectedShape = null;
+    selectedShape = null;
+    selectedEndpoint = null;
+    if (typeof closeFsMenu === 'function') closeFsMenu();
     // 保存ファイル読込時は階層表示を全階層表示へリセットする
     if (typeof resetLayerDisplay === 'function') resetLayerDisplay();
     else { activeLayer = -1; lastSingleLayer = -1; }

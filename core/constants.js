@@ -7,7 +7,8 @@
         let offsetX, offsetY;
         let selectedShape = null;
 	let LastselectedShape = null;
-	let selectedEndpoint = null; // 選択された端点（赤丸表示用）
+	let selectedEndpoint = null; // 選択された端点（履歴互換用。原点表示は進行状態から導出）
+let showPlacementMarker = true; // 追加原点マーカー表示（スクショ用トグル。保存・共有・履歴対象外）
 	let railPlacementHistory = []; // 配置履歴トラッキング
 let nextRailIdSerial = 1; // レールid一意採番用カウンタ（削除→追加でも重複しない）
 let drawSuppressDepth = 0; // 一括復元中の描画抑制（editor/history.js）

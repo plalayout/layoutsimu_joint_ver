@@ -29,6 +29,9 @@ function pickRailAtScreenPoint(screenX, screenY) {
 
     let hitRail = null;
     checkRails.forEach(rect => {
+        // 単階表示では表示階のレールだけを拾う。上下同位置でも
+        // dim/hidden側に上書きされない。
+        if (!isRailSelectableInCurrentLayer(rect)) return;
         if (rect.contains(world.x, world.y)) {
             hitRail = rect;
         }
@@ -49,7 +52,7 @@ function resetLongPressState() {
 }
 
 function openRailContextMenu(targetRail) {
-    if (!targetRail) return;
+    if (!targetRail || !isRailSelectableInCurrentLayer(targetRail)) return;
     selectedShape = targetRail;
     fsMenuTargetRail = targetRail;
     fsMenuOpen = true;
@@ -138,7 +141,9 @@ function handlePointerdown(e) {
         if (tapLength < 300 && tapLength > 0) {
             let flagEdited = false;
             for (const rail of rails) {
-                if (rail instanceof ZeroLengthRailBase && rail.hitTestFlag(cssX, cssY)) {
+                if (rail instanceof ZeroLengthRailBase &&
+                        isRailSelectableInCurrentLayer(rail) &&
+                        rail.hitTestFlag(cssX, cssY)) {
                     const newLabel = prompt('ラベルを入力:', rail.label);
                     if (newLabel !== null && newLabel !== rail.label) {
                         const historyToken = (typeof historyBeginSnapshot === 'function')
@@ -154,15 +159,19 @@ function handlePointerdown(e) {
                 }
             }
             if (!flagEdited) {
-                const historyToken = (typeof historyBeginSnapshot === 'function')
-                    ? historyBeginSnapshot() : null;
-                rails.forEach((rect, index) => {
-                    if (rect.contains(world.x, world.y)) {
-                        rails.splice(index, 1);
+                // 表示階で最前面（配列末尾側）の1本だけを削除する。
+                // 上下同位置の表示階外レールは対象にしない。
+                const target = [...rails].reverse().find(rect =>
+                    isRailSelectableInCurrentLayer(rect) &&
+                    rect.contains(world.x, world.y));
+                if (target) {
+                    const historyToken = (typeof historyBeginSnapshot === 'function')
+                        ? historyBeginSnapshot() : null;
+                    rails.splice(rails.indexOf(target), 1);
+                    cleanupAfterRailRemoval(target);
+                    if (typeof historyCommitSnapshot === 'function') {
+                        historyCommitSnapshot(historyToken);
                     }
-                });
-                if (typeof historyCommitSnapshot === 'function') {
-                    historyCommitSnapshot(historyToken);
                 }
                 drawAll();
             }
@@ -196,9 +205,11 @@ function startDragOrPan(cssX, cssY) {
         ? rails.filter(r => !r.skipDraw)
         : rails;
 
-    // 旗レールを優先チェック
+    // 旗レールを優先チェック（表示階のものだけ）
     checkRails.forEach(r => {
-        if (r instanceof ZeroLengthRailBase && r.hitTestFlag(cssX, cssY)) {
+        if (r instanceof ZeroLengthRailBase &&
+                isRailSelectableInCurrentLayer(r) &&
+                r.hitTestFlag(cssX, cssY)) {
             dragging = r;
             selectedShape = r;
             offsetX = world.x - r.x;
@@ -206,9 +217,12 @@ function startDragOrPan(cssX, cssY) {
         }
     });
 
-    // 通常レール
+    // 通常レール（表示階のものだけ。グループ移動は掴んだレールから
+    // 接続グループ全体が動く従来挙動を維持する）
     checkRails.forEach(r => {
-        if (!(r instanceof ZeroLengthRailBase) && r.contains(world.x, world.y)) {
+        if (!(r instanceof ZeroLengthRailBase) &&
+                isRailSelectableInCurrentLayer(r) &&
+                r.contains(world.x, world.y)) {
             dragging = r;
             selectedShape = r;
             offsetX = world.x - r.x;
@@ -374,7 +388,8 @@ function handleTap(cssX, cssY, shape) {
         return;
     }
 
-    if (shape) {
+    if (shape && isRailSelectableInCurrentLayer(shape)) {
+        selectedShape = shape;
         fsMenuTargetRail = shape;
         fsMenuOpen = true;
         fsSrlVisible = true;  // メニュー表示時もSRL表示
@@ -468,8 +483,12 @@ function setupContextMenus() {
                 const action = e.target.dataset.action;
                 const handler = menuActions[action];
                 
-                if (handler && selectedShape) {
+                if (handler && selectedShape &&
+                        isRailSelectableInCurrentLayer(selectedShape)) {
                     handler(selectedShape);
+                    closeAllMenus();
+                } else {
+                    clearSelectionOutsideCurrentLayer();
                     closeAllMenus();
                 }
             });
@@ -492,20 +511,28 @@ function selectEndpointForProgression(x, y) {
     let closestDistance = Infinity;
     let closestRail = null;
     let closestIndex = -1;
+    let closestVisibilityRank = Infinity;
     
     rails.forEach(rail => {
         // 非表示（上の階に所属）のレールの端点は設置マーカーに選ばない。
         // dim（下の階に所属だが見えている坂レール等）は選べる。
-        if (typeof getRailLayerVisibility === 'function' &&
-            getRailLayerVisibility(rail) === 'hidden') return;
+        // ただし上下同位置など距離がほぼ同じ場合は表示階（normal）を優先する。
+        const visibility = (typeof getRailLayerVisibility === 'function')
+            ? getRailLayerVisibility(rail) : 'normal';
+        if (visibility === 'hidden') return;
+        const visibilityRank = visibility === 'normal' ? 0 : 1;
         const endpoints = rail.getEndpoints();
         endpoints.forEach((ep, index) => {
             const dx = x - ep.x;
             const dy = y - ep.y;
             const distance = Math.sqrt(dx * dx + dy * dy);
             
-            if (distance < closestDistance && distance < 15) { // 15px以内
+            const isCloser = distance < closestDistance - 0.001;
+            const isTieButDisplayed = Math.abs(distance - closestDistance) <= 0.001 &&
+                visibilityRank < closestVisibilityRank;
+            if ((isCloser || isTieButDisplayed) && distance < 15) { // 15px以内
                 closestDistance = distance;
+                closestVisibilityRank = visibilityRank;
                 closestEndpoint = ep;
                 closestRail = rail;
                 closestIndex = index;
@@ -543,7 +570,48 @@ function selectEndpointForProgression(x, y) {
     return false;
 }
 
+// 削除・読込・undo/redoなどで進行状態が消えたレールを指していたら、
+// 残っているレール（直前選択、なければ最後の1本）の通常進行へ戻す。
+// 追加原点マーカーと実際の次追加位置を一致させるための正規化。
+function normalizePlacementProgression() {
+    if (railProgression.rail && !rails.includes(railProgression.rail)) {
+        railProgression.rail = null;
+        railProgression.endpointIndex = 1;
+        railProgression.isReversed = false;
+    }
+    if (LastselectedShape && !rails.includes(LastselectedShape)) {
+        LastselectedShape = null;
+    }
+    if (rails.length === 0) {
+        railProgression.rail = null;
+        railProgression.endpointIndex = 1;
+        railProgression.isReversed = false;
+        LastselectedShape = null;
+    }
+}
+
+// レール削除後に選択・メニュー・進行状態の参照を整える共通処理。
+function cleanupAfterRailRemoval(removedRail) {
+    if (selectedShape === removedRail) selectedShape = null;
+    if (typeof fsMenuTargetRail !== 'undefined' &&
+            fsMenuTargetRail === removedRail) {
+        fsMenuTargetRail = null;
+        if (typeof fsMenuOpen !== 'undefined') fsMenuOpen = false;
+    }
+    if (railProgression.rail === removedRail) {
+        railProgression.rail = null;
+        railProgression.endpointIndex = 1;
+        railProgression.isReversed = false;
+    }
+    if (LastselectedShape === removedRail) {
+        LastselectedShape = rails.length > 0 ? rails[rails.length - 1] : null;
+    }
+    normalizePlacementProgression();
+    clearSelectionOutsideCurrentLayer();
+}
+
 function getLastEndpoint() {
+    normalizePlacementProgression();
     if (rails.length === 0) {
         // 最初の1本は、単階層表示ならその階の0/4、全階層表示なら地上に置く
         return {x: 0, y: 0, angle: 0, type: 'convex',
@@ -552,6 +620,11 @@ function getLastEndpoint() {
     
     let targetRail = railProgression.rail || LastselectedShape || rails.slice(-1)[0];
     const endpoints = targetRail.getEndpoints();
+    if (!endpoints || endpoints.length === 0) {
+        return {x: targetRail.x, y: targetRail.y, angle: targetRail.angle || 0,
+                type: 'convex', z: targetRail.z ?? 0, placeFromEnd: false,
+                sourceRail: targetRail};
+    }
     
     // 指定されたインデックスの端点を取得
     let endpoint = endpoints[railProgression.endpointIndex] || endpoints[endpoints.length - 1];

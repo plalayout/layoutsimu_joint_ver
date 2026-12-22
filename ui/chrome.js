@@ -335,6 +335,25 @@ document.getElementById('iso-rotate-right').addEventListener('click', () => {
     drawAll();
 });
 
+// 追加原点マーカーの表示／非表示（スクリーンショット用）。
+// ズームコントロール列にあるため通常画面・全画面とも使える。
+// 状態は保存形式・共有リンク・undo履歴に含めない。
+function updateMarkerToggleUI() {
+    const btn = document.getElementById('marker-toggle');
+    if (!btn) return;
+    btn.classList.toggle('active', showPlacementMarker);
+    btn.setAttribute('aria-pressed', String(showPlacementMarker));
+    btn.title = showPlacementMarker
+        ? '追加原点マーカー表示中（押すとスクリーンショット用に非表示）'
+        : '追加原点マーカー非表示中（押すと表示）';
+}
+document.getElementById('marker-toggle').addEventListener('click', () => {
+    showPlacementMarker = !showPlacementMarker;
+    updateMarkerToggleUI();
+    drawAll();
+});
+updateMarkerToggleUI();
+
 //  レイヤー管理
 function getMaxLayer() {
     if (rails.length === 0) return 0;
@@ -362,6 +381,7 @@ document.getElementById('layer-up').addEventListener('click', () => {
     if (activeLayer < maxLayer) {
         activeLayer++;
         lastSingleLayer = activeLayer; // 最後に表示した単階を記憶
+        clearSelectionOutsideCurrentLayer();
         updateLayerUI();
         drawAll();
     }
@@ -371,6 +391,7 @@ document.getElementById('layer-down').addEventListener('click', () => {
         lastSingleLayer = activeLayer; // 全へ戻っても当該階へ復帰できるよう記憶
         activeLayer--;
         if (activeLayer >= 0) lastSingleLayer = activeLayer;
+        clearSelectionOutsideCurrentLayer();
         updateLayerUI();
         drawAll();
     }
@@ -390,6 +411,7 @@ document.getElementById('layer-display').addEventListener('click', () => {
     } else {
         return;
     }
+    clearSelectionOutsideCurrentLayer();
     updateLayerUI();
     drawAll();
 });

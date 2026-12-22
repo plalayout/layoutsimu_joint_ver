@@ -506,6 +506,9 @@ document.getElementById('allclear').addEventListener('click', () => {
     railProgression.endpointIndex = 1;
     railProgression.isReversed = false;
     LastselectedShape = null;
+    selectedShape = null;
+    selectedEndpoint = null;
+    if (typeof closeFsMenu === 'function') closeFsMenu();
     activeLayer = -1;        // 階層表示もリセット
     lastSingleLayer = -1;    // 階への復帰記憶も破棄
     updateLayerUI();
