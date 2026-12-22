@@ -640,7 +640,8 @@ function drawSlopeRailProjected(rail) {
 }
 
 // 橋脚（見た目描画のみ、設置可否判定は対象外）
-// 配置はジョイント部（z>0 の端点）のみにし、カーブ途中など中心線中間点には置かない。
+// 配置は原則としてジョイント部（z>0 の端点）のみにし、カーブ途中など中心線中間点には置かない。
+// 例外はUターンレールで、基部複線橋脚に加えてループ周囲へ単線橋脚を6基置く（下記）。
 // 高さ構成は「ブロック橋脚（1層=66mm）×整数段＋ミニ橋脚（1/4層）×0〜3段」
 // として扱う。1/4が4つそろう部分は分割線なしのブロック橋脚として表示し、
 // 1/4刻みの区切り線はミニ橋脚部分にのみ入る（ブロック橋脚同士・
@@ -689,6 +690,93 @@ const SLOPE_ATTACHMENT_HEIGHT = 0.25; // 坂曲線付属部の高さ（ミニ橋
 const SUPPORT_RAIL_COVER_HALF_WIDTH = 7; // レール幅14の半分
 const SUPPORT_RAIL_COVER_DEPTH_BIAS = 8; // 中央部のみの小さな深度寄せ
 const SLOPE_ATTACHMENT_EDGE_COLOR = 'rgba(0,32,80,0.85)';
+
+// Uターンレールの特殊な橋脚配置（2026-12-22plalayout指示・訂正、写真による）。
+// 基部2端点の複線橋脚に加え、単線ブロック橋脚を1段につき6個使う。
+// 6基の位置は主ループ（270°の円弧成分）を基準とし、複線部から
+// 円弧へ切り替わる始点・終点（2基）、最奥部である円弧中点
+// （始点から135°、1基）、切り替わり点と最奥部の中間点
+// （始点から67.5°と202.5°、2基）、およびレール上ではない
+// 最奥部の対面（円弧中心を挟んで最奥部と反対側、1基）とする。
+// レール上の5基の向きは中心線の接線方向とし、ゲート型橋脚が
+// レールを両脇から挟む。対面の1基は最奥部と平行な向きとする。
+// 主ループ成分から導出するため、type U/V・位置・角度に追随する。
+// 周囲6基は単線用なので、近接支持部と複線ペアにしないよう
+// noPierPairing を付ける（基部2端点同士の複線判定は従来どおり）。
+function uturnPeripheralPierSupports(rail, alpha) {
+    if (!rail || !(rail.z > 0)) return [];
+    const isUTurn = (typeof UTurnRail !== 'undefined' &&
+                     rail instanceof UTurnRail) ||
+        (rail.constructor && rail.constructor.name === 'UTurnRail') ||
+        (typeof rail.getRailType === 'function' &&
+         rail.getRailType() === 'uturn');
+    if (!isUTurn) return [];
+    if (typeof rail._sync === 'function') rail._sync();
+    const mainLoop = () => (rail.components || [])
+        .filter(c => c.isTrack !== false && c instanceof Curve)
+        .sort((a, b) => (b.turnAngle || 0) - (a.turnAngle || 0))[0];
+    let main = mainLoop();
+    // 生成直後は構成部品の半径が未確定な場合があるため、
+    // その場合だけ再構築してから円弧形状を取る。
+    if (main && !Number.isFinite(main.radius)) {
+        rail._dirty = true;
+        if (typeof rail._sync === 'function') rail._sync();
+        main = mainLoop();
+    }
+    if (!main || !Number.isFinite(main.radius)) return [];
+
+    const angleRad = (main.angle || 0) * Math.PI / 180;
+    const cos = Math.cos(angleRad), sin = Math.sin(angleRad);
+    const toWorldPoint = (lx, ly) => ({
+        x: main.x + lx * cos - ly * sin,
+        y: main.y + lx * sin + ly * cos
+    });
+    const toWorldDirection = (lx, ly) => {
+        const dirX = lx * cos - ly * sin;
+        const dirY = lx * sin + ly * cos;
+        const len = Math.hypot(dirX, dirY) || 1;
+        return { dirX: dirX / len, dirY: dirY / len };
+    };
+    // getCenterline() の曲線式と同じ局所座標で、円弧上の位置と
+    // 接線方向を解析的に求める。始点・終点でも接線がずれない。
+    const arcPoint = t => {
+        const turnRad = main.turnAngle * Math.PI / 180;
+        let lx, ly, tx, ty;
+        if (main.direction === DIRECTION_LEFT) {
+            const a = t * turnRad;
+            lx = -main.radius + main.radius * Math.cos(a);
+            ly = main.radius * Math.sin(a);
+            tx = -Math.sin(a);
+            ty = Math.cos(a);
+        } else {
+            const a = Math.PI - t * turnRad;
+            lx = main.radius + main.radius * Math.cos(a);
+            ly = main.radius * Math.sin(a);
+            tx = Math.sin(a);
+            ty = -Math.cos(a);
+        }
+        return { ...toWorldPoint(lx, ly), ...toWorldDirection(tx, ty) };
+    };
+
+    // 270°円弧の始点から 0°、67.5°、135°、202.5°、270°。
+    const arcSupports = [0, 0.25, 0.5, 0.75, 1].map(arcPoint);
+    const deepest = arcSupports[2];
+    const centerLocalX = main.direction === DIRECTION_LEFT
+        ? -main.radius : main.radius;
+    const center = toWorldPoint(centerLocalX, 0);
+    const opposite = {
+        x: center.x * 2 - deepest.x,
+        y: center.y * 2 - deepest.y,
+        dirX: deepest.dirX,
+        dirY: deepest.dirY
+    };
+    return [...arcSupports, opposite]
+        .filter(pt => Number.isFinite(pt.x) && Number.isFinite(pt.y))
+        .map(pt => ({ x: pt.x, y: pt.y, z: rail.z, topZ: rail.z,
+                      dirX: pt.dirX, dirY: pt.dirY, alpha,
+                      attachmentAlpha: 0, attachmentColor: null,
+                      noPierPairing: true, uturnPeripheral: true }));
+}
 
 // 全レールのジョイント端点から橋脚を収集する。
 // 同一位置・同一高さのジョイント（接続された端点同士）は1基にまとめる。
@@ -744,6 +832,35 @@ function collectPiers(railList, options = {}) {
             pier.dirX += dx;
             pier.dirY += dy;
             if (alpha > pier.alpha) pier.alpha = alpha;
+        });
+    });
+    // Uターンの周囲6基を、ジョイント支持部と同じ表へ入れる。
+    // 他レールのジョイントが同位置・同高さに重なる場合は同じ
+    // 物理的支持部として1基にまとめ、二重に数えない。その場合も
+    // 周囲支持部であるため複線ペアにはしない。
+    railList.forEach(rail => {
+        if (!includeAllRails && rail.skipDraw) return;
+        const visibility = includeAllRails
+            ? 'normal' : getRailLayerVisibility(rail);
+        if (visibility === 'hidden') return;
+        const alpha = visibility === 'dim' ? LAYER_DIM_ALPHA : 1.0;
+        uturnPeripheralPierSupports(rail, alpha).forEach(support => {
+            const key = Math.round(support.x * 2) / 2 + ',' +
+                        Math.round(support.y * 2) / 2 + ',' +
+                        Math.round(support.z * 100) / 100;
+            const pier = byKey.get(key);
+            if (!pier) {
+                byKey.set(key, support);
+                return;
+            }
+            if (support.topZ < pier.topZ) pier.topZ = support.topZ;
+            if (alpha > pier.alpha) pier.alpha = alpha;
+            if (Math.hypot(pier.dirX, pier.dirY) < 1e-9) {
+                pier.dirX = support.dirX;
+                pier.dirY = support.dirY;
+            }
+            pier.noPierPairing = true;
+            pier.uturnPeripheral = true;
         });
     });
     const piers = [...byKey.values()];
@@ -1311,6 +1428,8 @@ function mergeCoincidentPiers(piers) {
                  alpha: Math.max(...sorted.map(p => p.alpha)),
                  attachmentAlpha: highest.attachmentAlpha,
                  attachmentColor: highest.attachmentColor,
+                 noPierPairing: sorted.some(pier => pier.noPierPairing),
+                 uturnPeripheral: sorted.some(pier => pier.uturnPeripheral),
                  stackParts: parts, mergedJointCount: sorted.length };
     });
 }
@@ -1343,6 +1462,9 @@ function pierLegOverlapCandidates(piers) {
     for (let i = 0; i < piers.length; i++) {
         for (let j = i + 1; j < piers.length; j++) {
             const a = piers[i], b = piers[j];
+            // Uターン周囲6基は単線用であり、近接支持部と
+            // 複線ペアにしない。
+            if (a.noPierPairing || b.noPierPairing) continue;
             if (Math.abs(a.dirX * b.dirX + a.dirY * b.dirY) <=
                     PIER_LEG_OVERLAP_DIR_DOT) continue;
             [PIER_HALF_SPAN, -PIER_HALF_SPAN].forEach(ua => {

@@ -892,6 +892,31 @@ function updateProgressionAfterAdd(addedRail, wasPlacedFromEnd) {
     }
 }
 
+// 自動追加で進行マーカーが階を越えたら、単階表示をマーカー端点の
+// 階へ追随させる。所属階基準だと、1本で1階層上がるニュー坂では
+// 上端へ到達しても表示階が移らず、次のレール追加まで遅れるため、
+// 追加後の進行マーカー端点zの floor を基準にする（2026-12-22調整）。
+// ニュー坂自体は下の階所属なので追随後はdimになるが、進行マーカーと
+// 次に追加するレールは到達した階で通常表示される。
+// 全階表示では何もしない。表示状態はundo履歴の対象外のまま。
+function followLayerDisplayAfterAutoAdd() {
+    if (activeLayer < 0) return;
+    const markerRail = railProgression.rail;
+    if (!markerRail) return;
+    const eps = (typeof markerRail.getEndpointsZ === 'function')
+        ? markerRail.getEndpointsZ() : markerRail.getEndpoints();
+    const markerEp = eps[railProgression.endpointIndex] || eps[eps.length - 1];
+    if (!markerEp) return;
+    const floorZ = Math.max(0, Math.floor((markerEp.z ?? markerRail.z ?? 0) + 1e-6));
+    if (floorZ === activeLayer) return;
+    activeLayer = floorZ;
+    lastSingleLayer = activeLayer;
+    if (typeof clearSelectionOutsideCurrentLayer === 'function') {
+        clearSelectionOutsideCurrentLayer();
+    }
+    if (typeof updateLayerUI === 'function') updateLayerUI();
+}
+
 function addRailCommon(rail, lastEndpoint, options = {}) {
     const historyBeforeMarker = (typeof historyCaptureMarker === 'function')
         ? historyCaptureMarker() : null;
@@ -902,30 +927,19 @@ function addRailCommon(rail, lastEndpoint, options = {}) {
     }
     adjustRailPlacement(rail, lastEndpoint);
    
-    // 新規レールの追加階（2026-12-20仕様）
-    // 全階層表示: 設置マーカー（接続先端点）の続きとして、その高さに置く。
-    // 単階層表示: その階の0/4（最低点＝表示階の基底z）に置くのが基本。
-    //   ただしマーカーが表示階の範囲（0/4〜3/4）内にある場合は同階の
-    //   続きとして接続し（坂曲線の1/4刻みの継続を含む）、
-    //   ニュー坂・坂曲線の上部側末端がマーカーの場合は例外として
-    //   その末端の高さ（上の階層）へ接続する。
+    // 自動追加の高さ（2026-12-22修正）
+    // 単階表示でも全階表示でも、進行マーカーの端点高さへ正確に
+    // 接続して置く。表示階範囲外であることや、マーカーが坂の
+    // 上部側／下部側であることを理由に、表示階0/4へ高さを戻さない。
+    // ドラッグ接続の階越え規制（§5）とは別で、こちらは進行の継続。
+    // 最初の1本だけは getLastEndpoint が単階表示ならその階の0/4、
+    // 全階表示なら地上をマーカーとして返す。
     const matchedZ = lastEndpoint.z ?? (railProgression.rail?.z ?? 0);
     const newEps = rail.getEndpoints();
     const connectingEp = lastEndpoint.placeFromEnd ? newEps[1] : newEps[0];
     const localZ = connectingEp?.z ?? rail.z ?? 0;
     const newZ = matchedZ - (localZ - rail.z);
     rail.z = newZ;
-    if (activeLayer >= 0) {
-        const span = (typeof LAYER_DISPLAY_SPAN !== 'undefined') ? LAYER_DISPLAY_SPAN : 0.75;
-        const markerInFloor = matchedZ >= activeLayer - 0.01 &&
-                              matchedZ <= activeLayer + span + 0.01;
-        const slopeUpperMarker = typeof isSlopeUpperEndpoint === 'function' &&
-            isSlopeUpperEndpoint(lastEndpoint.sourceRail, lastEndpoint);
-        if (!markerInFloor && !slopeUpperMarker) {
-            // 表示階の0/4に置く（最低点を基底zに合わせる）
-            rail.z += activeLayer - rail.getZRange().zMin;
-        }
-    }
     // z<0（地下）へ降りる配置は接続として成立させず、
     // 最低点が地上（z=0）に来る地上配置として置く。
     rail.clampAboveGround();
@@ -937,6 +951,7 @@ function addRailCommon(rail, lastEndpoint, options = {}) {
     
     rails.push(rail);
     updateProgressionAfterAdd(rail, lastEndpoint.placeFromEnd);
+    followLayerDisplayAfterAutoAdd();
     
     // 配置後に履歴に記録（prevの状態を使う）
     railPlacementHistory.push({
