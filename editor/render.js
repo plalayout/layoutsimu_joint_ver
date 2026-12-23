@@ -841,6 +841,29 @@ function uturnPeripheralPierSupports(rail, alpha) {
 // 階層表示（dim / hidden）にかかわらず全レールを対象にする。
 function collectPiers(railList, options = {}) {
     const includeAllRails = !!options.includeAllRails;
+    // 自動のりかえ駅を重ねた場合、四隅の太い信号柱が上段駅を
+    // 支えるため、上段駅直下のブロック橋脚は不要（2026-12-23指示）。
+    // 重ね判定: 同じ平面位置（原点差0.5単位未満）・向きは180度
+    // 回転まで許容（角度差1度未満）・z差がちょうど1層（誤差0.01）。
+    // 上段駅の端点位置のジョイントは、接続先レール側からも
+    // 橋脚を生成しない。下段駅自体の支持は従来どおり。
+    const stackedJointKeys = new Set();
+    const autoStations = railList.filter(
+        rail => rail.railType === 'stationAutoTransfer');
+    autoStations.forEach(upper => {
+        const stackedExact = autoStations.some(lower => lower !== upper &&
+            Math.hypot(lower.x - upper.x, lower.y - upper.y) < 0.5 &&
+            (Math.abs(((upper.angle - lower.angle) % 180 + 180) % 180) < 1 ||
+             Math.abs(((upper.angle - lower.angle) % 180 + 180) % 180) > 179) &&
+            Math.abs((upper.z || 0) - (lower.z || 0) - 1) < 0.01);
+        if (!stackedExact) return;
+        upper.getEndpointsZ().forEach(ep => {
+            stackedJointKeys.add(
+                Math.round(ep.x * 2) / 2 + ',' +
+                Math.round(ep.y * 2) / 2 + ',' +
+                Math.round(ep.z * 100) / 100);
+        });
+    });
     const byKey = new Map();
     railList.forEach(rail => {
         if (!includeAllRails && rail.skipDraw) return;
@@ -854,6 +877,7 @@ function collectPiers(railList, options = {}) {
             const key = Math.round(ep.x * 2) / 2 + ',' +
                         Math.round(ep.y * 2) / 2 + ',' +
                         Math.round(ep.z * 100) / 100;
+            if (stackedJointKeys.has(key)) return; // 重ねた駅の直下
             // 坂曲線の上端では付属部が1/4層分を占めるので、
             // 橋脚パーツはその分だけ不要（上端を下げる）
             const isSlopeUpper = rail.railType === 'slopeCurve' &&
@@ -1087,24 +1111,55 @@ function supportCuboidFaceItems(pier, part, box) {
     // 中央部と両脇に分ける。中央部だけ深度を小さく寄せてレールの
     // 下に入れ、両脇は自然な深度で描く（面全体を寄せると奥柱や
     // 下段部品が梁側面に重なって切り欠き状に見えるため）。
-    const faceSegments = face => {
+    // レール幅の中央部（複数可）だけ深度を寄せる区間分割。
+    // 下が複線・上が単線で複線扱いになる区間では、自線に加えて
+    // 相手側レールの中心部も寄せ、そのレールが梁・ミニ橋脚の
+    // 下を通る前後関係にする。
+    const coverSegments = (rangeU1, rangeU2) => {
         const cover = box.railCoverHalfW;
-        if (!cover || face.nv === 0) {
-            return [{ u1: -W, u2: W, depthBias: 0 }];
+        if (!cover) return [{ u1: rangeU1, u2: rangeU2, depthBias: 0 }];
+        const centers = box.railCoverCenters ||
+            [box.railCoverCenterU || 0];
+        const intervals = centers
+            .map(center => {
+                const c = center - box.u;
+                return [Math.max(rangeU1, c - cover),
+                        Math.min(rangeU2, c + cover)];
+            })
+            .filter(([u1, u2]) => u2 > u1)
+            .sort((a, b) => a[0] - b[0]);
+        if (intervals.length === 0) {
+            return [{ u1: rangeU1, u2: rangeU2, depthBias: 0 }];
         }
-        // レール中心が梁中心からずれる場合（駅の複線幅梁）にも対応
-        const coverCenter = (box.railCoverCenterU || 0) - box.u;
-        const cover1 = Math.max(-W, coverCenter - cover);
-        const cover2 = Math.min(W, coverCenter + cover);
-        if (!(cover2 > cover1)) {
-            return [{ u1: -W, u2: W, depthBias: 0 }];
-        }
+        const merged = [];
+        intervals.forEach(interval => {
+            const last = merged[merged.length - 1];
+            if (last && interval[0] <= last[1] + 1e-9) {
+                last[1] = Math.max(last[1], interval[1]);
+            } else {
+                merged.push([...interval]);
+            }
+        });
         const segments = [];
-        if (cover1 > -W) segments.push({ u1: -W, u2: cover1, depthBias: 0 });
-        segments.push({ u1: cover1, u2: cover2,
-                        depthBias: SUPPORT_RAIL_COVER_DEPTH_BIAS });
-        if (cover2 < W) segments.push({ u1: cover2, u2: W, depthBias: 0 });
+        let cursor = rangeU1;
+        merged.forEach(([u1, u2]) => {
+            if (u1 > cursor) {
+                segments.push({ u1: cursor, u2: u1, depthBias: 0 });
+            }
+            segments.push({ u1, u2,
+                            depthBias: SUPPORT_RAIL_COVER_DEPTH_BIAS });
+            cursor = u2;
+        });
+        if (cursor < rangeU2) {
+            segments.push({ u1: cursor, u2: rangeU2, depthBias: 0 });
+        }
         return segments;
+    };
+    const faceSegments = face => {
+        if (face.nv === 0) {
+            return [{ u1: -W, u2: W, depthBias: 0 }];
+        }
+        return coverSegments(-W, W);
     };
     let baseZ = box.baseZ;
     while (baseZ < box.topZ - 1e-9) {
@@ -1182,23 +1237,12 @@ function supportCuboidFaceItems(pier, part, box) {
         // 非対称な範囲 box.topFaceU1/U2 を指定できる
         const TU1 = box.topFaceU1 !== undefined ? box.topFaceU1 : -TW;
         const TU2 = box.topFaceU2 !== undefined ? box.topFaceU2 : TW;
-        const cover = box.railCoverHalfW;
-        const coverCenter = (box.railCoverCenterU || 0) - box.u;
-        const cover1 = cover ? Math.max(TU1, coverCenter - cover) : TU1;
-        const cover2 = cover ? Math.min(TU2, coverCenter + cover) : TU1;
+        const ranges = box.topFaceRanges || [[TU1, TU2]];
         const strips = [];
-        if (cover && cover2 > cover1) {
-            if (cover1 > TU1) {
-                strips.push({ u1: TU1, u2: cover1, depthBias: 0 });
-            }
-            strips.push({ u1: cover1, u2: cover2,
-                          depthBias: SUPPORT_RAIL_COVER_DEPTH_BIAS });
-            if (cover2 < TU2) {
-                strips.push({ u1: cover2, u2: TU2, depthBias: 0 });
-            }
-        } else {
-            strips.push({ u1: TU1, u2: TU2, depthBias: 0 });
-        }
+        ranges.forEach(([rangeU1, rangeU2]) => {
+            coverSegments(rangeU1, rangeU2)
+                .forEach(strip => strips.push(strip));
+        });
         strips.forEach(strip => {
             const stripCenterU = (strip.u1 + strip.u2) / 2;
             items.push({
@@ -1314,6 +1358,42 @@ function drawSupportFace(face) {
     ctx.restore();
 }
 
+// 指定高さを含む区間のペア割当情報（省略柱・相手側レール有無）。
+function pierPairInfoAt(pier, part, z) {
+    if (!part || part.kind === 'attachment' ||
+            part.partType === 'attachment') return null;
+    if (!pier.pairedLegIntervals) return null;
+    for (const [key, info] of pier.pairedLegIntervals) {
+        const [baseZ, topZ] = key.split(',').map(v => Number(v) / 1000);
+        if (z >= baseZ - 1e-9 && z < topZ - 1e-9) return info;
+    }
+    return null;
+}
+
+// 下が複線・上が単線で、相手側レールのため複線扱いになる区間の
+// 形状。相手側支持部はそのレールの高さまでしか生成されないため、
+// 自線支持部側で相手側の外脚（中心から33）と複線幅の梁まで
+// 延長して描く。レールが無い箇所の脚も複線橋脚の一部であり、
+// これを描かないと内側脚だけ省略されて脚が欠けて見える
+// （2026-12-23スクリーンショット指摘）。集計は従来どおり
+// この区間を複線1基として数え、延長描画で二重計上しない。
+function railAboveSupportGeometry(side) {
+    return { wide: true, railAboveSide: side,
+             legUs: [-PIER_HALF_SPAN * side,
+                     (D_TRACK_WIDTH + PIER_HALF_SPAN) * side]
+                 .sort((a, b) => a - b),
+             beamCenterU: (D_TRACK_WIDTH / 2) * side,
+             beamHalfWidth: D_TRACK_WIDTH / 2 + PIER_BLOCK_HALF_WIDTH,
+             countMultiplier: 1 };
+}
+
+function supportGeometryForPairInfo(pier, zTop, pairInfo) {
+    if (pairInfo && pairInfo.railAboveSide) {
+        return railAboveSupportGeometry(pairInfo.railAboveSide);
+    }
+    return supportGeometryAt(pier, zTop);
+}
+
 // ゲート型パーツ1つ分（柱2本＋上部の梁）の面アイテムを構築する。
 // 対象はブロック橋脚と坂曲線付属部（ミニ橋脚は直方体表示）。
 // 柱は中心±11に横6×縦10。梁は横28×縦10の直方体で、
@@ -1340,7 +1420,9 @@ function supportGateFaceItems(pier, part, abovePart) {
         // ブロック橋脚パーツの途中でペア状態が変わる場合は、
         // その高さ境界で柱の描画区間を切り替える。
         supportLegRuns(pier, part, part.baseZ, legTopZ).forEach(run => {
-            const geometry = supportGeometryAt(pier, run.topZ);
+            const geometry = run.railAboveSide
+                ? railAboveSupportGeometry(run.railAboveSide)
+                : supportGeometryAt(pier, run.topZ);
             geometry.legUs
                 .filter(u => geometry.wide || !run.omitUs.includes(u))
                 .forEach(u => {
@@ -1369,13 +1451,17 @@ function supportGateFaceItems(pier, part, abovePart) {
         // 延ばし、下が単線・上が複線でも、上の内側柱がない側は
         // 省略柱の中心（複線の中点）まで露出するものとして描く。
         // どちらも単線なら上の開口部中央の帯だけに留める。
-        const omitUs = pierOmitLegUsAt(pier, part, part.topZ - 1e-6);
-        const aboveOmitUs = abovePart
-            ? pierOmitLegUsAt(pier, abovePart, abovePart.baseZ + 1e-6)
-            : [];
-        const geometry = supportGeometryAt(pier, part.topZ);
+        const pairInfo = pierPairInfoAt(pier, part, part.topZ - 1e-6);
+        const omitUs = pairInfo ? pairInfo.omitUs : [];
+        const abovePairInfo = abovePart
+            ? pierPairInfoAt(pier, abovePart, abovePart.baseZ + 1e-6)
+            : null;
+        const aboveOmitUs = abovePairInfo ? abovePairInfo.omitUs : [];
+        const geometry = supportGeometryForPairInfo(
+            pier, part.topZ, pairInfo);
         const aboveGeometry = abovePart
-            ? supportGeometryAt(pier, abovePart.topZ) : null;
+            ? supportGeometryForPairInfo(
+                pier, abovePart.topZ, abovePairInfo) : null;
         const exposedHalfW = PIER_HALF_SPAN - PIER_LEG_HALF_WIDTH;
         const beamU1 = geometry.beamCenterU - geometry.beamHalfWidth;
         const beamU2 = geometry.beamCenterU + geometry.beamHalfWidth;
@@ -1408,6 +1494,42 @@ function supportGateFaceItems(pier, part, abovePart) {
                 topFaceU2 = Math.max(topFaceU2, PIER_HALF_SPAN);
             }
         }
+        // 相手側レールのため複線扱いになる区間では、梁上面は
+        // 相手側外脚まで全幅を描く（隣に相手側支持部の梁が
+        // ないため、省略柱の中心で止めると上面が欠ける）。
+        // 上に部品がある場合は、その脚の footprint を除いた
+        // 露出範囲だけを複数帯で描く。
+        let topFaceRanges = null;
+        if (geometry.railAboveSide || aboveGeometry?.railAboveSide) {
+            let rangeU1 = beamU1, rangeU2 = beamU2;
+            if (!geometry.railAboveSide &&
+                    omitUs.includes(-PIER_HALF_SPAN)) {
+                rangeU1 = Math.max(rangeU1, -PIER_HALF_SPAN);
+            }
+            if (!geometry.railAboveSide &&
+                    omitUs.includes(PIER_HALF_SPAN)) {
+                rangeU2 = Math.min(rangeU2, PIER_HALF_SPAN);
+            }
+            topFaceRanges = [[rangeU1, rangeU2]];
+            if (abovePart && abovePart.partType !== 'mini') {
+                const aboveLegUs = aboveGeometry.legUs.filter(u =>
+                    aboveGeometry.wide || !aboveOmitUs.includes(u));
+                aboveLegUs.forEach(legU => {
+                    const cut1 = legU - PIER_LEG_HALF_WIDTH;
+                    const cut2 = legU + PIER_LEG_HALF_WIDTH;
+                    const next = [];
+                    topFaceRanges.forEach(([u1, u2]) => {
+                        if (cut1 > u1) next.push([u1, Math.min(u2, cut1)]);
+                        if (cut2 < u2) next.push([Math.max(u1, cut2), u2]);
+                    });
+                    topFaceRanges = next.filter(([u1, u2]) => u2 > u1);
+                });
+            }
+            if (topFaceRanges.length > 0) {
+                topFaceU1 = Math.min(...topFaceRanges.map(r => r[0]));
+                topFaceU2 = Math.max(...topFaceRanges.map(r => r[1]));
+            }
+        }
         supportCuboidFaceItems(pier, part, {
             u: geometry.beamCenterU, halfW: geometry.beamHalfWidth,
             halfD: PIER_BLOCK_HALF_DEPTH,
@@ -1416,13 +1538,20 @@ function supportGateFaceItems(pier, part, abovePart) {
             topFaceHalfW: abovePart ? exposedHalfW : undefined,
             topFaceU1: topFaceU1 - geometry.beamCenterU,
             topFaceU2: topFaceU2 - geometry.beamCenterU,
+            topFaceRanges: topFaceRanges
+                ? topFaceRanges.map(([u1, u2]) => [
+                    u1 - geometry.beamCenterU,
+                    u2 - geometry.beamCenterU])
+                : undefined,
             // レールに覆われる中央部の扱いは、全体の最上段で
             // レールを直接受ける梁のみ。中間段（統合柱の付属部を
             // 含む）の上部直方体は局所深度で前後を決める
             railCoverHalfW: (part.beam &&
                              part.topZ >= part.overallTopZ - 1e-9)
                 ? SUPPORT_RAIL_COVER_HALF_WIDTH : 0,
-            railCoverCenterU: 0
+            railCoverCenterU: 0,
+            railCoverCenters: geometry.railAboveSide
+                ? [0, D_TRACK_WIDTH * geometry.railAboveSide] : [0]
         }).forEach(item => items.push(item));
     }
     return items;
@@ -1439,9 +1568,13 @@ function supportGateFaceItems(pier, part, abovePart) {
 // 境目は強線。markSupportPartBoundaries の判定に従う）。
 function supportMiniCuboidFaceItems(pier, part) {
     // 複線では最上段ミニ橋脚の上面も省略柱の中心で止め、
-    // 隣の橋脚の上面と重なって欠け状に見えるのを防ぐ
-    const omitUs = pierOmitLegUsAt(pier, part, part.baseZ + 1e-6);
-    const geometry = supportGeometryAt(pier, part.topZ);
+    // 隣の橋脚の上面と重なって欠け状に見えるのを防ぐ。
+    // 相手側レールのため複線扱いになる区間では相手側支持部が
+    // ないため、複線幅の直方体を相手側外端まで延長して描く。
+    const pairInfo = pierPairInfoAt(pier, part, part.baseZ + 1e-6);
+    const omitUs = pairInfo ? pairInfo.omitUs : [];
+    const geometry = supportGeometryForPairInfo(
+        pier, part.topZ, pairInfo);
     const beamU1 = geometry.beamCenterU - geometry.beamHalfWidth;
     const beamU2 = geometry.beamCenterU + geometry.beamHalfWidth;
     const topFaceU1 = (!geometry.wide && omitUs.includes(-PIER_HALF_SPAN))
@@ -1454,10 +1587,13 @@ function supportMiniCuboidFaceItems(pier, part) {
         baseZ: part.baseZ, topZ: part.topZ, topFace: true,
         topFaceU1: topFaceU1 - geometry.beamCenterU,
         topFaceU2: topFaceU2 - geometry.beamCenterU,
-        railCoverHalfW: (part.beam &&
-                         part.topZ >= part.overallTopZ - 1e-9)
+        railCoverHalfW: ((part.beam &&
+                         part.topZ >= part.overallTopZ - 1e-9) ||
+                         geometry.railAboveSide)
             ? SUPPORT_RAIL_COVER_HALF_WIDTH : 0,
-        railCoverCenterU: 0
+        railCoverCenterU: 0,
+        railCoverCenters: geometry.railAboveSide
+            ? [0, D_TRACK_WIDTH * geometry.railAboveSide] : [0]
     });
 }
 
@@ -1629,18 +1765,30 @@ function supportPierCells(supports) {
     return cells;
 }
 
-// 高さ区間ごとの単線／複線ペアリング（2026-12-22plalayout指定）。
-// ある区間で複線間隔に並ぶ2つの支持部が両方存在すれば複線、
-// 片側だけが続く区間は単線とする。上部が複線なら、その両脚が
-// 下まで降りるため、下部に単線ジョイントがあっても下部区間も
-// 複線になる（両支持部ともその区間に存在するため自然にそうなる）。
-// 下が複線・中間が単線・上が複線の場合も、上部複線の両脚が
-// 中間区間を通るため全区間が複線になる。
+// 高さ区間ごとの単線／複線ペアリング
+// （2026-12-22plalayout指定、2026-12-23整理で改訂）。
+// ある区間で複線間隔に並ぶ2つの支持部が両方存在すれば複線。
+// 上部が複線なら、その両脚が下まで降りるため、下部に単線
+// ジョイントがあっても下部区間も複線になる（両支持部とも
+// その区間に存在するため自然にそうなる）。下が複線・中間が
+// 単線・上が複線の場合も全区間が複線になる。
+// 下が複線・上が単線の場合は、複線橋脚の上（相手側）に
+// レールがある高さでは、単線橋脚の内側脚がそのレールに
+// 当たって置けないため、上区間も複線とする。相手側に
+// レールがなければ単線橋脚を置けるため上は単線とする。
+// 相手側レールの存在は、複線間隔の相手位置を通る平行な
+// レール中心線（端点・本体）が、その橋脚パーツ（ブロック／
+// ミニ1個分）の高さ範囲内にあるかで判定する。パーツの
+// 途中の高さにレールがあっても脚が当たるため、パーツ全体を
+// 複線とする。ミニ橋脚区間も同じ扱い。この区間は相手側
+// 支持部がその高さまで存在しないため、描画では自線支持部側で
+// 相手側の外脚と複線幅の梁・ミニ直方体を延長して描く
+// （railAboveSide。集計は複線1基のままで二重計上しない）。
 // ペアリングは区間ごとに1対1とし、3本以上の平行線でも同じ区間で
 // 1つの支持部が複数ペアに入らない。割当結果は各支持部の
 // pairedLegIntervals（区間キー → {pairKey, partnerIndex, omitUs}）に
 // 記録し、集計と描画の内側柱省略で共有する。
-function assignPierPairings(supports) {
+function assignPierPairings(supports, railList) {
     supports.forEach(support => {
         support.pairedLegIntervals = new Map();
         support.omitLegUs = [];
@@ -1691,6 +1839,7 @@ function assignPierPairings(supports) {
         return 0;
     };
 
+    const usedByInterval = new Map();
     cellsByInterval.forEach((intervalCells, intervalKey) => {
         const cellBySupport = new Map(
             intervalCells.map(cell => [cell.supportIndex, cell]));
@@ -1699,6 +1848,7 @@ function assignPierPairings(supports) {
                             cellBySupport.has(pair.bIndex))
             .sort(comparePairs);
         const usedSupports = new Set();
+        usedByInterval.set(intervalKey, usedSupports);
         // 駅両端の複線幅支持は、通常ペアリングとは別に
         // その支持部単独で複線区間として割り当てる。
         intervalCells.forEach(cell => {
@@ -1741,20 +1891,97 @@ function assignPierPairings(supports) {
             });
         });
     });
+
+    // 下が複線・上が単線でも、相手側にレールがある高さでは
+    // 単線橋脚の内側脚が当たって置けないため複線とする。
+    // 相手位置（支持部中心から横へ複線間隔22単位）を通る
+    // 平行なレール中心線が、橋脚パーツの高さ範囲内にあるかで
+    // 判定する（端点でも本体でもよい）。
+    const sourceRails = railList ||
+        (typeof rails !== 'undefined' ? rails : []);
+    const railSegments = [];
+    sourceRails.forEach(rail => {
+        if (typeof getCenterlines !== 'function') return;
+        getCenterlines(rail).forEach(pts => {
+            for (let i = 0; i + 1 < pts.length; i++) {
+                railSegments.push({ a: pts[i], b: pts[i + 1] });
+            }
+        });
+    });
+    const railExistsAt = (x, y, dirX, dirY, baseZ, topZ) =>
+        railSegments.some(seg => {
+            const dx = seg.b.x - seg.a.x, dy = seg.b.y - seg.a.y;
+            const len2 = dx * dx + dy * dy;
+            if (!(len2 > 1e-9)) return false;
+            const len = Math.sqrt(len2);
+            if (Math.abs((dx * dirX + dy * dirY) / len) < 0.9) {
+                return false; // 平行でないレールは対象外
+            }
+            let t = ((x - seg.a.x) * dx + (y - seg.a.y) * dy) / len2;
+            t = Math.max(0, Math.min(1, t));
+            const px = seg.a.x + dx * t, py = seg.a.y + dy * t;
+            if (Math.hypot(x - px, y - py) > 3) return false;
+            const z = seg.a.z + (seg.b.z - seg.a.z) * t;
+            return z >= baseZ - 1e-6 && z <= topZ + 1e-6;
+        });
+    cellsByInterval.forEach((intervalCells, intervalKey) => {
+        const usedSupports = usedByInterval.get(intervalKey);
+        intervalCells.forEach(cell => {
+            if (cell.pairedPairKey || usedSupports.has(cell.supportIndex)) {
+                return;
+            }
+            const support = cell.support;
+            if (support.noPierPairing) return;
+            // 横方向ベクトル（柱オフセットuの向き）
+            const px = support.dirY, py = -support.dirX;
+            // 下区間でペアだった相手側を優先して調べる
+            const preferredSides = [];
+            candidatePairs.forEach(pair => {
+                if (pair.aIndex === cell.supportIndex) {
+                    const partner = supports[pair.bIndex];
+                    preferredSides.push(Math.sign(
+                        (partner.x - support.x) * px +
+                        (partner.y - support.y) * py) || 1);
+                } else if (pair.bIndex === cell.supportIndex) {
+                    const partner = supports[pair.aIndex];
+                    preferredSides.push(Math.sign(
+                        (partner.x - support.x) * px +
+                        (partner.y - support.y) * py) || 1);
+                }
+            });
+            const sides = [...new Set([...preferredSides, 1, -1])];
+            for (const side of sides) {
+                const bx = support.x + px * D_TRACK_WIDTH * side;
+                const by = support.y + py * D_TRACK_WIDTH * side;
+                if (!railExistsAt(bx, by, support.dirX, support.dirY,
+                                  cell.part.baseZ, cell.part.topZ)) continue;
+                cell.pairedPairKey =
+                    'railAbove:' + cell.supportIndex + ':' + side;
+                usedSupports.add(cell.supportIndex);
+                const omitUs = [PIER_HALF_SPAN * side];
+                support.pairedLegIntervals.set(intervalKey, {
+                    pairKey: cell.pairedPairKey,
+                    partnerIndex: cell.supportIndex, omitUs,
+                    // 描画側で相手側の外脚・梁を延長するための側情報
+                    railAboveSide: side
+                });
+                omitUs.forEach(u => {
+                    if (!support.omitLegUs.includes(u)) {
+                        support.omitLegUs.push(u);
+                    }
+                });
+                break;
+            }
+        });
+    });
     return cells;
 }
 
 // 指定した高さを含む区間で省略する柱のオフセット一覧。
 // 坂曲線付属部ではペアリングしないため常に空。
 function pierOmitLegUsAt(pier, part, z) {
-    if (!part || part.kind === 'attachment' ||
-            part.partType === 'attachment') return [];
-    if (!pier.pairedLegIntervals) return [];
-    for (const [key, info] of pier.pairedLegIntervals) {
-        const [baseZ, topZ] = key.split(',').map(v => Number(v) / 1000);
-        if (z >= baseZ - 1e-9 && z < topZ - 1e-9) return info.omitUs;
-    }
-    return [];
+    const info = pierPairInfoAt(pier, part, z);
+    return info ? info.omitUs : [];
 }
 
 // 柱描画を、ペア状態（省略する柱）が同じ連続区間ごとにまとめる。
@@ -1772,14 +1999,18 @@ function supportLegRuns(pier, part, baseZ, topZ) {
     for (let i = 0; i + 1 < boundaries.length; i++) {
         const runBaseZ = boundaries[i], runTopZ = boundaries[i + 1];
         if (!(runTopZ > runBaseZ + 1e-9)) continue;
-        const omitUs = pierOmitLegUsAt(
+        const pairInfo = pierPairInfoAt(
             pier, part, (runBaseZ + runTopZ) / 2);
+        const omitUs = pairInfo ? pairInfo.omitUs : [];
+        const railAboveSide = pairInfo?.railAboveSide || 0;
         const last = runs[runs.length - 1];
         if (last && last.omitUs.length === omitUs.length &&
-                last.omitUs.every(u => omitUs.includes(u))) {
+                last.omitUs.every(u => omitUs.includes(u)) &&
+                last.railAboveSide === railAboveSide) {
             last.topZ = runTopZ;
         } else {
-            runs.push({ baseZ: runBaseZ, topZ: runTopZ, omitUs });
+            runs.push({ baseZ: runBaseZ, topZ: runTopZ, omitUs,
+                        railAboveSide });
         }
     }
     return runs;
@@ -1801,8 +2032,8 @@ function supportLegRuns(pier, part, baseZ, topZ) {
 // supportGateFaceItems が区間ごとに柱の描画を省く。梁・ミニ直方体の
 // 上面範囲も区間のペア状態に合わせるため、描画順・前後関係の
 // 仕組みはそのまま使える。
-function markOverlappingPierLegs(piers) {
-    assignPierPairings(piers);
+function markOverlappingPierLegs(piers, railList) {
+    assignPierPairings(piers, railList);
     return piers;
 }
 
@@ -1813,8 +2044,10 @@ function markOverlappingPierLegs(piers) {
 // 単独支持部は生成されたパーツ列どおり、整数層分をブロック橋脚、
 // 1/4層の端数をミニブロック橋脚として数える。
 // 単線／複線は高さ区間ごとに判定する（assignPierPairings）。
-// ある区間で複線間隔に並ぶ2つの支持部が両方存在すれば複線、
-// その上へ片側だけが続く区間は単線とする。逆に上部が複線で
+// ある区間で複線間隔に並ぶ2つの支持部が両方存在すれば複線。
+// 下が複線・上が単線でも、相手側にレールがある高さでは
+// 単線橋脚の内側脚が当たって置けないため上区間も複線とし、
+// 相手側にレールがなければ上は単線とする。逆に上部が複線で
 // 下部に単線ジョイントがある場合は、上部複線の両脚が下まで
 // 降りるため下部区間も複線になる。下が複線・中間が単線・上が
 // 複線の場合も全区間が複線になる。支持上端の高さ差は判定に使わない。
@@ -1827,7 +2060,7 @@ function markOverlappingPierLegs(piers) {
 function countPierParts(railList = rails) {
     const supports = buildSupportStacks(railList, { includeAllRails: true });
     const counts = { block: 0, doubleBlock: 0, mini: 0 };
-    const cells = assignPierPairings(supports);
+    const cells = assignPierPairings(supports, railList);
 
     // ペアになった連続区間は、整数層分を複線ブロック橋脚、
     // 端数を両側分のミニブロック橋脚として数える。
@@ -2143,7 +2376,8 @@ function drawRailIso(rail) {
 // 同深度では橋脚→レール区間→ジョイント→アイコンの順に描く
 // （橋脚上端はレールの下に入り、ジョイント丸はレールの上に乗る）。
 // 情景立体（駅等）のアイソメ面アイテム。
-// レール局所座標（横u・縦v・相対z）のbox/prism/shed（片流れ）を面に分解し、
+// レール局所座標（横u・縦v・相対z）のbox/prism/shed（片流れ）/
+// vRoof（V字屋根）/cylinder（円柱）を面に分解し、
 // 長さ方向に分割してレール区間・橋脚面と同じ局所深度ソートへ混ぜる。
 // ホーム等のbaseはrank0、屋根等のoverlayはrank2。
 function sceneryFaceItems(rail, alpha) {
@@ -2152,11 +2386,18 @@ function sceneryFaceItems(rail, alpha) {
     if (!solids || solids.length === 0) return [];
     const angleRad = rail.angle * Math.PI / 180;
     const cos = Math.cos(angleRad), sin = Math.sin(angleRad);
-    const toWorld = (u, v, relZ) => ({
-        x: rail.x + u * cos - v * sin,
-        y: rail.y + u * sin + v * cos,
-        z: (rail.z || 0) + relZ
-    });
+    // 情景局所座標の原点がレール原点とずれる部品（自動のりかえ駅は
+    // 駅中心基準、レール原点はeps[0]）は sceneryLocalOffset でずらす。
+    const sceneryOffset = rail.sceneryLocalOffset || { u: 0, v: 0 };
+    const toWorld = (u, v, relZ) => {
+        const lu = u + (sceneryOffset.u || 0);
+        const lv = v + (sceneryOffset.v || 0);
+        return {
+            x: rail.x + lu * cos - lv * sin,
+            y: rail.y + lu * sin + lv * cos,
+            z: (rail.z || 0) + relZ
+        };
+    };
     const theta = isoTheta();
     const gx = Math.cos(theta) + Math.sin(theta);
     const gy = Math.cos(theta) - Math.sin(theta);
@@ -2178,7 +2419,7 @@ function sceneryFaceItems(rail, alpha) {
         const cy = worldPts.reduce((s, p) => s + p.y, 0) / worldPts.length;
         const cz = worldPts.reduce((s, p) => s + p.z, 0) / worldPts.length;
         items.push({
-            depth: isoPointDepth(cx, cy, cz),
+            depth: isoPointDepth(cx, cy, cz) + (solid.depthBias || 0),
             rank: solid.layer === 'overlay' ? 2 : 0,
             kind: 'sceneryFace', rail, alpha,
             face: {
@@ -2191,9 +2432,47 @@ function sceneryFaceItems(rail, alpha) {
             }
         });
     };
+    // 幅の広いbox（自動のりかえ駅の台座等）は横方向にも分割し、
+    // 面重心深度が台座上の小物（切替機構等）を覆わないようにする。
+    // 分割境界の側面・辺線は描かない。
+    const expandedSolids = [];
     solids.forEach(solid => {
+        if (solid.kind === 'box' && solid.uSegmentWidth) {
+            const count = Math.max(1,
+                Math.ceil(Math.abs(solid.u1 - solid.u0) / solid.uSegmentWidth));
+            for (let i = 0; i < count; i++) {
+                expandedSolids.push({ ...solid,
+                    u0: solid.u0 + (solid.u1 - solid.u0) * i / count,
+                    u1: solid.u0 + (solid.u1 - solid.u0) * (i + 1) / count,
+                    hideU0Side: i > 0, hideU1Side: i < count - 1 });
+            }
+        } else {
+            expandedSolids.push(solid);
+        }
+    });
+    expandedSolids.forEach(solid => {
+        if (solid.kind === 'cylinder') {
+            // 円柱は多角柱で近似する。上面は屋根下で常時隠れるため
+            // 描かず（hideTop）、側面の稜線も引かず陰影で丸みを示す。
+            const segments = solid.segments || 12;
+            for (let i = 0; i < segments; i++) {
+                const a0 = i / segments * Math.PI * 2;
+                const a1 = (i + 1) / segments * Math.PI * 2;
+                const am = (a0 + a1) / 2;
+                const p0 = [solid.centerU + solid.radius * Math.cos(a0),
+                            solid.centerV + solid.radius * Math.sin(a0)];
+                const p1 = [solid.centerU + solid.radius * Math.cos(a1),
+                            solid.centerV + solid.radius * Math.sin(a1)];
+                addFace(solid,
+                    [[p0[0], p0[1], solid.z0], [p1[0], p1[1], solid.z0],
+                     [p1[0], p1[1], solid.z1], [p0[0], p0[1], solid.z1]],
+                    Math.cos(am), Math.sin(am), null,
+                    [false, false, false, false]);
+            }
+            return;
+        }
         const vLen = Math.abs(solid.v1 - solid.v0);
-        const n = Math.max(1, Math.ceil(vLen / 10));
+        const n = Math.max(1, Math.ceil(vLen / (solid.segmentLength || 10)));
         for (let i = 0; i < n; i++) {
             const v0 = solid.v0 + (solid.v1 - solid.v0) * i / n;
             const v1 = solid.v0 + (solid.v1 - solid.v0) * (i + 1) / n;
@@ -2223,6 +2502,36 @@ function sceneryFaceItems(rail, alpha) {
                                     [solid.u0, v1, solid.z1], [solid.u1, v1, solid.z0]],
                             0, 1);
                 }
+            } else if (solid.kind === 'vRoof') {
+                // V字型屋根: 中央の谷（z1）が低く、両縁（z0）が高い。
+                const um = (solid.u0 + solid.u1) / 2;
+                const t = solid.thickness || 0.04;
+                addFace(solid, [[solid.u0, v0, solid.z0], [solid.u0, v1, solid.z0],
+                                [um, v1, solid.z1], [um, v0, solid.z1]],
+                        null, null, 0.92, [true, last, true, first]);
+                addFace(solid, [[um, v0, solid.z1], [um, v1, solid.z1],
+                                [solid.u1, v1, solid.z0], [solid.u1, v0, solid.z0]],
+                        null, null, 1.05, [true, last, true, first]);
+                addFace(solid, [[solid.u1, v0, solid.z0 - t], [solid.u1, v1, solid.z0 - t],
+                                [solid.u1, v1, solid.z0], [solid.u1, v0, solid.z0]],
+                        1, 0, null, [true, last, true, first]);
+                addFace(solid, [[solid.u0, v1, solid.z0 - t], [solid.u0, v0, solid.z0 - t],
+                                [solid.u0, v0, solid.z0], [solid.u0, v1, solid.z0]],
+                        -1, 0, null, [true, first, true, last]);
+                if (i === 0) {
+                    addFace(solid, [[solid.u0, v0, solid.z0], [um, v0, solid.z1],
+                                    [solid.u1, v0, solid.z0],
+                                    [solid.u1, v0, solid.z0 - t],
+                                    [um, v0, solid.z1 - t],
+                                    [solid.u0, v0, solid.z0 - t]], 0, -1);
+                }
+                if (i === n - 1) {
+                    addFace(solid, [[solid.u1, v1, solid.z0], [um, v1, solid.z1],
+                                    [solid.u0, v1, solid.z0],
+                                    [solid.u0, v1, solid.z0 - t],
+                                    [um, v1, solid.z1 - t],
+                                    [solid.u1, v1, solid.z0 - t]], 0, 1);
+                }
             } else if (solid.kind === 'prism') {
                 const um = (solid.u0 + solid.u1) / 2;
                 // 屋根斜面2面（不透明）。法線の向きで陰影を変える。
@@ -2243,22 +2552,28 @@ function sceneryFaceItems(rail, alpha) {
                                     [um, v1, solid.z1]], 0, 1);
                 }
             } else {
-                // box: 側面4面＋上面
-                addFace(solid, [[solid.u0, v1, solid.z0], [solid.u0, v0, solid.z0],
-                                [solid.u0, v0, solid.z1], [solid.u0, v1, solid.z1]],
-                        -1, 0, null, [true, first, true, last]);
-                addFace(solid, [[solid.u1, v0, solid.z0], [solid.u1, v1, solid.z0],
-                                [solid.u1, v1, solid.z1], [solid.u1, v0, solid.z1]],
-                        1, 0, null, [true, last, true, first]);
+                // box: 側面4面＋上面（横分割の内部側面は描かない）
+                if (!solid.hideU0Side) {
+                    addFace(solid, [[solid.u0, v1, solid.z0], [solid.u0, v0, solid.z0],
+                                    [solid.u0, v0, solid.z1], [solid.u0, v1, solid.z1]],
+                            -1, 0, null, [true, first, true, last]);
+                }
+                if (!solid.hideU1Side) {
+                    addFace(solid, [[solid.u1, v0, solid.z0], [solid.u1, v1, solid.z0],
+                                    [solid.u1, v1, solid.z1], [solid.u1, v0, solid.z1]],
+                            1, 0, null, [true, last, true, first]);
+                }
                 if (i === 0) {
                     addFace(solid, [[solid.u1, v0, solid.z0], [solid.u0, v0, solid.z0],
                                     [solid.u0, v0, solid.z1], [solid.u1, v0, solid.z1]],
-                            0, -1);
+                            0, -1, null,
+                            [true, !solid.hideU0Side, true, !solid.hideU1Side]);
                 }
                 if (i === n - 1) {
                     addFace(solid, [[solid.u0, v1, solid.z0], [solid.u1, v1, solid.z0],
                                     [solid.u1, v1, solid.z1], [solid.u0, v1, solid.z1]],
-                            0, 1);
+                            0, 1, null,
+                            [true, !solid.hideU1Side, true, !solid.hideU0Side]);
                 }
                 // hideTop: 上に屋根等が常時重なる上面は描かない。
                 // 面重心深度のペインターズアルゴリズムでは、幾何的に
@@ -2267,7 +2582,8 @@ function sceneryFaceItems(rail, alpha) {
                 if (!solid.hideTop) {
                     addFace(solid, [[solid.u0, v0, solid.z1], [solid.u1, v0, solid.z1],
                                     [solid.u1, v1, solid.z1], [solid.u0, v1, solid.z1]],
-                            null, null, 1.18, [first, true, last, true]);
+                            null, null, 1.18,
+                            [first, !solid.hideU1Side, last, !solid.hideU0Side]);
                 }
             }
         }
@@ -2346,7 +2662,7 @@ function buildIsoDrawItems(railList) {
                          kind: 'icon', rail, alpha: 1.0 });
         }
     });
-    markOverlappingPierLegs(buildSupportStacks(railList))
+    markOverlappingPierLegs(buildSupportStacks(railList), railList)
         .forEach(pier => {
         supportDrawItems(pier).forEach(item => items.push(item));
     });

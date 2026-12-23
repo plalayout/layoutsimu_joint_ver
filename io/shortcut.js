@@ -19,6 +19,8 @@ const railShortcuts = {
     
     // 情景部品（F系列: F＋商品番号。踏切・トンネル・鉄橋も同規則）
     'F28': { type: 'stationJ28', options: {} },
+    // 自動のりかえ駅は商品番号が確認できないためFA（A=Automatic）
+    'FA': { type: 'stationAutoTransfer', options: {} },
 
     // フラグ / 凹凹アダプター
     'N':  { type: 'flag',          options: { breakGroup: false } },

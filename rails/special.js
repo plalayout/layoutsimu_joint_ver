@@ -731,3 +731,476 @@ class StationJ28Rail extends ComplexRail {
     toggleType() {}
     toggleReverse() {}
 }
+
+
+// ============================================================
+// AutoTransferStationRail — 自動のりかえ駅（保存記号 FA）
+// ============================================================
+// 島式ホームを挟む2線の駅本体。基準寸法はplalayout指定
+// （2026-12-23）で、長さは基本レール1.5本分（120単位）、
+// 線間は基本レールの1/2（40単位）。その他はCAD採取値
+// （全幅215mm・全高66mm・島式ホーム幅39mm/上面高20mm・
+// 屋根幅38mm/高59〜66mm）と現物写真に基づく見栄えの仮置き。
+// 商品番号が確認できないため、保存記号はF系列の例外として
+// FA（F=情景部品、A=Automatic）とする。
+//
+// 局所座標は駅中心基準で、u=横（左線-20、右線+20）、
+// v=縦（手前0→奥120）、z=レール基準高さからの相対値。
+// レール原点（this.x/y）はeps[0]（右線・手前・凹）の位置で、
+// 局所座標とのずれは sceneryLocalOffset で描画側へ伝える。
+// 端点順は進行の基準線（右線）を先に置く:
+//   eps[0] 右線手前 凹（angle）
+//   eps[1] 右線奥   凸（angle）
+//   eps[2] 左線奥   凹（angle+180、左線の進行入口）
+//   eps[3] 左線手前 凸（angle+180、左線の進行出口）
+// 2線の凹凸は互いに逆向きで、逆方向運転が前提の形。
+// 追加直後の進行マーカーは入ってきた線（右線）の延長側
+// eps[1]（凹進行で置いた場合はeps[0]）を優先する。
+const AUTO_TRANSFER_STATION_DIMS = {
+    length: RAIL_LENGTH * 1.5,       // 120単位
+    trackOffset: RAIL_LENGTH * 0.25, // 中心から各線まで20単位、線間40
+    baseU0: -40, baseU1: 40,         // CAD全幅215mm ≒ 79.6単位
+    baseV0: 0, baseV1: RAIL_LENGTH * 1.5,
+    baseTopZ: 0.09,
+    trackBedTopZ: 0.03, // レール下は切り分けて一段下げる
+    cornerTabU: 40, baseBodyU: 36, cornerTabV: 20, // 四隅の張り出し
+    platformU0: -7.2, platformU1: 7.2, // CAD島式ホーム幅39mm
+    platformV0: 2, platformV1: RAIL_LENGTH * 1.5 - 2,
+    platformTopZ: 0.30,              // CADホーム上面高20mm / 66mm
+    yellowBandInnerU: 5.8, yellowBandOuterU: 7.2,
+    // V字型屋根。中央の谷が低く、両縁が高い。
+    // 階上に重ねられるよう勾配を緩やかにし、屋根最高部を
+    // 含め駅全体を1.0層以内に収める（2026-12-23指示）。
+    // 実ブラウザ確認でまだ少し高いとの指摘を受け段階的に下げ、
+    // 2段重ね確認後さらに0.02層下げて谷0.84・縁0.90層とする。
+    roofU0: -7.0, roofU1: 7.0,
+    roofV0: -2, roofV1: RAIL_LENGTH * 1.5 + 2,
+    roofValleyZ: 0.84, roofEdgeZ: 0.90, roofThickness: 0.04,
+    // 朱色円柱4本。上端は屋根谷下面（0.80層）に合わせ、
+    // 屋根を突き抜けない。上面は描かない（hideTop相当）。
+    columnVs: [12, 52, 72, 108],
+    columnRadius: 2.6,
+    columnTopZ: 0.80,
+    footprintU0: -40, footprintU1: 40,
+    footprintV0: 0, footprintV1: RAIL_LENGTH * 1.5
+};
+
+class AutoTransferStationRail extends ComplexRail {
+    constructor(x, y, id, options = {}) {
+        super(x, y, id, {
+            ...options,
+            color: options.color || COLORS.STRAIGHT.base,
+            highlightColor: options.highlightColor || COLORS.STRAIGHT.highlight
+        });
+        this.railType = 'stationAutoTransfer';
+        this.length = AUTO_TRANSFER_STATION_DIMS.length;
+        this.isDoubleTrack = true;
+        // 同じ駅端に並ぶ端点ペア（手前端[1,4]、奥端[2,3]）。
+        // グループ切断時にペア全体を除外するために使う。
+        this.endpointPairs = [[1, 4], [2, 3]];
+        // 情景立体の局所座標（駅中心基準）とレール原点
+        // （eps[0]=右線手前）のずれ。描画側が加算する。
+        this.sceneryLocalOffset = {
+            u: -AUTO_TRANSFER_STATION_DIMS.trackOffset, v: 0
+        };
+        // 将来の列車走行用ギミック状態。進入列車が停車し、
+        // 反対側のロックが外れて停車中の列車が発車する
+        // 状態機械へ接続する前提で、停車位置・進行方向・
+        // 切替スイッチ位置・ロック側を保持する。
+        this.stopInfo = {
+            type: 'autoTransfer',
+            tracks: [
+                { side: 'right', endpointIndices: [0, 1],
+                  directionV: 1, stopPositionV: 60, switchPositionV: 35 },
+                { side: 'left', endpointIndices: [2, 3],
+                  directionV: -1, stopPositionV: 60, switchPositionV: 85 }
+            ],
+            lockedSide: 'right',
+            manualSwitch: true
+        };
+        // 島式ホームのため左右バリエーション・表裏切替はない。
+        this.canToggleReverse = false;
+        this.canToggleType = false;
+        this._sync();
+    }
+
+    _localToWorld(u, v) {
+        const d = AUTO_TRANSFER_STATION_DIMS;
+        const a = this.angle * Math.PI / 180;
+        const cos = Math.cos(a), sin = Math.sin(a);
+        const du = u - d.trackOffset;
+        return {
+            x: this.x + du * cos - v * sin,
+            y: this.y + du * sin + v * cos
+        };
+    }
+
+    _worldToLocal(mx, my) {
+        const d = AUTO_TRANSFER_STATION_DIMS;
+        const a = this.angle * Math.PI / 180;
+        const cos = Math.cos(a), sin = Math.sin(a);
+        const dx = mx - this.x, dy = my - this.y;
+        return {
+            u: cos * dx + sin * dy + d.trackOffset,
+            v: -sin * dx + cos * dy
+        };
+    }
+
+    _buildComponents() {
+        this.components.length = 0;
+        const d = AUTO_TRANSFER_STATION_DIMS;
+        // 右線: 原点eps[0]（手前・凹）から奥eps[1]（凸）へ。
+        const right = new StraightRail(this.x, this.y, this.id + '-R',
+            d.length, { color: this.color,
+                        highlightColor: this.highlightColor, z: this.z });
+        right.angle = this.angle;
+        right.z = this.z;
+        right.isTrack = true;
+        // 左線: 奥eps[2]（凹）から手前eps[3]（凸）へ逆向き。
+        const leftOrigin = this._localToWorld(-d.trackOffset, d.length);
+        const left = new StraightRail(leftOrigin.x, leftOrigin.y,
+            this.id + '-L', d.length,
+            { color: this.color,
+              highlightColor: this.highlightColor, z: this.z });
+        left.angle = this.angle + 180;
+        left.z = this.z;
+        left.isTrack = true;
+        this.components.push(right, left);
+    }
+
+    getEndpoints() {
+        this._sync();
+        const rightEps = this.components[0].getEndpoints();
+        const leftEps = this.components[1].getEndpoints();
+        return [
+            { ...rightEps[0], id: this.id + '-1', type: 'concave', z: this.z },
+            { ...rightEps[1], id: this.id + '-2', type: 'convex', z: this.z },
+            { ...leftEps[0], id: this.id + '-3', type: 'concave', z: this.z },
+            { ...leftEps[1], id: this.id + '-4', type: 'convex', z: this.z }
+        ];
+    }
+
+    // 情景立体定義。走行線2本はcomponentsの直線中心線で扱い、
+    // 台座・ホーム・屋根・柱・ホーム上構造物・信号機・
+    // 切替機構は中心線にしない。座標は駅中心基準の局所座標。
+    getScenerySolids() {
+        const d = AUTO_TRANSFER_STATION_DIMS;
+        const solids = [];
+        const box = (part, layer, u0, u1, v0, v1, z0, z1,
+                     color, edgeColor, extra = {}) => {
+            solids.push({ kind: 'box', part, layer, u0, u1, v0, v1,
+                          z0, z1, color, edgeColor, ...extra });
+        };
+
+        // 青い台座。四隅が張り出す段付き輪郭とし、レール下は
+        // 切り分けて一段低い道床にする。道床面だけ深度バイアスで
+        // レール区間より先に描き、レールが底板に沈んで見えない
+        // ようにする（2026-12-23指示）。台座本体にまでバイアスを
+        // 掛けると、2段重ねで下段屋根が上段台座より後に描かれ、
+        // クリーム色の小矩形として覗くため掛けない。
+        const baseOpts = { uSegmentWidth: 7, segmentLength: 5 };
+        const trackBedOpts = { ...baseOpts, depthBias: -18 };
+        // 中央帯（ホーム下）と外側帯（スイッチ側）
+        box('basePlate', 'base', -13, 13, d.baseV0, d.baseV1,
+            0, d.baseTopZ, '#1450b4', 'rgba(10,35,90,0.85)', baseOpts);
+        [-1, 1].forEach(side => {
+            box('basePlate', 'base',
+                side < 0 ? -d.baseBodyU : 27,
+                side < 0 ? -27 : d.baseBodyU,
+                d.baseV0, d.baseV1, 0, d.baseTopZ,
+                '#1450b4', 'rgba(10,35,90,0.85)', baseOpts);
+            // レール下の道床（一段低く、濃い青）
+            box('trackBed', 'base',
+                side < 0 ? -27 : 13, side < 0 ? -13 : 27,
+                d.baseV0, d.baseV1, 0, d.trackBedTopZ,
+                '#0d3a86', 'rgba(8,28,70,0.85)', trackBedOpts);
+            // 四隅の張り出し
+            [d.baseV0, d.baseV1 - d.cornerTabV].forEach(v0 => {
+                box('baseCorner', 'base',
+                    side < 0 ? -d.cornerTabU : d.baseBodyU,
+                    side < 0 ? -d.baseBodyU : d.cornerTabU,
+                    v0, v0 + d.cornerTabV, 0, d.baseTopZ,
+                    '#1450b4', 'rgba(10,35,90,0.85)',
+                    { ...baseOpts,
+                      hideU0Side: side > 0, hideU1Side: side < 0 });
+            });
+        });
+        box('platform', 'base', d.platformU0, d.platformU1,
+            d.platformV0, d.platformV1, d.baseTopZ, d.platformTopZ,
+            '#b8bcc2', 'rgba(70,75,85,0.8)');
+        // ホーム両側の黄色帯（点字ブロック帯）。
+        [-1, 1].forEach(side => {
+            box('yellowBand', 'overlay',
+                side < 0 ? -d.yellowBandOuterU : d.yellowBandInnerU,
+                side < 0 ? -d.yellowBandInnerU : d.yellowBandOuterU,
+                d.platformV0 + 1, d.platformV1 - 1,
+                d.platformTopZ, d.platformTopZ + 0.03,
+                '#ffd21f', 'rgba(150,110,0,0.7)');
+        });
+
+        // ストップバーは各線のレール上（中心線上）に置く。
+        // 右線は手前寄り、左線は奥寄り（進行方向の入口側）で、
+        // 2線で位置がずれる。スイッチ部は外側に分けて置き、
+        // ストップバーと重ならない（2026-12-23指示）。
+        box('stopBar', 'overlay', 17.8, 22.2, 16, 56,
+            0.04, 0.16, '#ffd21f', 'rgba(150,110,0,0.85)',
+            { segmentLength: 5 });
+        box('stopBar', 'overlay', -22.2, -17.8, 64, 104,
+            0.04, 0.16, '#ffd21f', 'rgba(150,110,0,0.85)',
+            { segmentLength: 5 });
+        box('switchMechanism', 'overlay', 29, 34, 28, 44,
+            d.baseTopZ, 0.22, '#1a5fc0', 'rgba(10,35,90,0.9)');
+        box('switchMechanism', 'overlay', -34, -29, 76, 92,
+            d.baseTopZ, 0.22, '#1a5fc0', 'rgba(10,35,90,0.9)');
+        box('switchLever', 'overlay', 30, 33, 33, 39,
+            0.22, 0.34, '#ffd21f', 'rgba(150,110,0,0.9)');
+        box('switchLever', 'overlay', -33, -30, 81, 87,
+            0.22, 0.34, '#ffd21f', 'rgba(150,110,0,0.9)');
+
+        // 案内看板2枚（右線側を向く時刻表パネル）。
+        [20, 82].forEach(v0 => {
+            box('signBoard', 'overlay', 4.4, 5.2, v0, v0 + 18,
+                0.32, 0.72, '#0f766e', 'rgba(5,60,55,0.9)');
+            box('signPanel', 'overlay', 5.2, 5.45, v0 + 1.5, v0 + 16.5,
+                0.38, 0.66, '#f7e08a', 'rgba(120,90,20,0.8)');
+            box('signStripe', 'overlay', 5.45, 5.6, v0 + 9, v0 + 16.5,
+                0.42, 0.62, '#f4a7c3', 'rgba(150,70,100,0.7)');
+        });
+
+        // 地下へ向かう階段（段付きで下っていく開口部＋側壁）。
+        for (let i = 0; i < 6; i++) {
+            const topZ = d.platformTopZ - i * 0.045;
+            box('stairs', 'base', -4, 4, 40 + i * 2.3, 42.3 + i * 2.3,
+                Math.max(0.02, topZ - 0.05), topZ,
+                i % 2 ? '#9aa1a9' : '#7d858f', 'rgba(55,60,70,0.85)');
+        }
+        [-1, 1].forEach(side => {
+            box('stairWall', 'base',
+                side < 0 ? -5 : 4, side < 0 ? -4 : 5, 39, 55,
+                d.platformTopZ, 0.48, '#c9ccd2', 'rgba(70,75,85,0.85)');
+        });
+
+        // 自販機（中央）。両面に色付きパネルを付ける。
+        // 上端は屋根谷下面（0.80層）より低い0.74層とし、
+        // 上面は描かず屋根を突き抜けて見えないようにする。
+        box('vendingMachine', 'base', -4, 4, 56, 70,
+            d.platformTopZ, 0.74, '#f2f2f2', 'rgba(80,80,80,0.85)',
+            { hideTop: true });
+        [-1, 1].forEach(side => {
+            const u0 = side < 0 ? -4.35 : 4;
+            const u1 = side < 0 ? -4 : 4.35;
+            box('vendingPanel', 'overlay', u0, u1, 57.5, 62,
+                0.40, 0.66, '#d93a2b', 'rgba(120,25,15,0.85)');
+            box('vendingPanel', 'overlay', u0, u1, 62.5, 68.5,
+                0.40, 0.66, '#2b6fd9', 'rgba(20,60,130,0.85)');
+        });
+
+        // ベンチ（座面・背もたれ・脚）。
+        box('bench', 'base', -3, 3, 74, 86, 0.42, 0.50,
+            '#14b8a6', 'rgba(8,90,80,0.9)');
+        box('benchBack', 'base', -3, -2.1, 74, 86, 0.50, 0.74,
+            '#14b8a6', 'rgba(8,90,80,0.9)');
+        [75, 84].forEach(v => {
+            box('benchLeg', 'base', -2.4, 2.4, v, v + 1.2,
+                d.platformTopZ, 0.42, '#5b6470', 'rgba(40,45,55,0.9)');
+        });
+
+        // 四隅の信号は上に駅を重ねられる太く丈夫な支持柱を兼ねる。
+        // 天板は付けず柱上面1.0層をそのまま支持面とし、重ね合わせ部の
+        // フランジ状の張り出しをなくす。柱は黒。信号の光る面は内側（駅中央側）で
+        // レールに対して垂直な面に置き、止まった列車から
+        // 見える向きにする（2026-12-23指示）。右線は奥向き
+        // 進行なので奥端信号が手前（-v）を向き、左線は
+        // 手前向き進行なので手前端信号が奥（+v）を向く。
+        // 高架支持カウントには含めない。
+        [-35, 35].forEach(u => {
+            [8, 112].forEach(v => {
+                const inward = v < d.length / 2 ? 1 : -1;
+                box('signalPost', 'base', u - 2.3, u + 2.3,
+                    v - 2.3, v + 2.3, d.baseTopZ, 1.0,
+                    '#111827', 'rgba(0,0,0,0.95)');
+                const headV0 = inward > 0 ? v + 2.3 : v - 3.4;
+                const headV1 = inward > 0 ? v + 3.4 : v - 2.3;
+                box('signalHead', 'overlay', u - 1.4, u + 1.4,
+                    headV0, headV1, 0.58, 0.90,
+                    '#1f2937', 'rgba(0,0,0,0.95)');
+                const lampV0 = inward > 0 ? v + 3.4 : v - 3.65;
+                const lampV1 = inward > 0 ? v + 3.65 : v - 3.4;
+                box('signalLamp', 'overlay', u - 1.15, u - 0.15,
+                    lampV0, lampV1, 0.68, 0.84,
+                    '#e63b1f', 'rgba(120,20,10,0.9)');
+                box('signalLamp', 'overlay', u + 0.15, u + 1.15,
+                    lampV0, lampV1, 0.68, 0.84,
+                    '#22c55e', 'rgba(15,90,40,0.9)');
+            });
+        });
+
+        // 朱色円柱4本（アイソメでは多角柱近似）。
+        d.columnVs.forEach(v => {
+            solids.push({ kind: 'cylinder', part: 'column',
+                layer: 'overlay', centerU: 0, centerV: v,
+                radius: d.columnRadius, segments: 12,
+                z0: d.platformTopZ, z1: d.columnTopZ, hideTop: true,
+                color: '#e63b1f', edgeColor: 'rgba(130,25,10,0.85)' });
+        });
+
+        // V字型屋根（中央の谷が低く、両縁が高い。不透明）。
+        solids.push({ kind: 'vRoof', part: 'roof', layer: 'overlay',
+            u0: d.roofU0, u1: d.roofU1, v0: d.roofV0, v1: d.roofV1,
+            z0: d.roofEdgeZ, z1: d.roofValleyZ,
+            thickness: d.roofThickness,
+            color: '#f6e7b8', edgeColor: 'rgba(130,110,60,0.85)' });
+        return solids;
+    }
+
+    getFootprint() {
+        // 四隅の張り出しを含む段付き輪郭。
+        const d = AUTO_TRANSFER_STATION_DIMS;
+        const b = d.baseBodyU, c = d.cornerTabU, t = d.cornerTabV;
+        const outline = [
+            [-c, 0], [c, 0], [c, t], [b, t], [b, d.length - t],
+            [c, d.length - t], [c, d.length], [-c, d.length],
+            [-c, d.length - t], [-b, d.length - t], [-b, t], [-c, t]
+        ];
+        return outline.map(([u, v]) => this._localToWorld(u, v));
+    }
+
+    contains(mx, my) {
+        const d = AUTO_TRANSFER_STATION_DIMS;
+        const { u, v } = this._worldToLocal(mx, my);
+        if (v < 0 || v > d.length || Math.abs(u) > d.cornerTabU) {
+            return false;
+        }
+        // 張り出しは両端の角部だけ（中央部は本体幅まで）
+        if (Math.abs(u) > d.baseBodyU &&
+            v > d.cornerTabV && v < d.length - d.cornerTabV) {
+            return false;
+        }
+        return true;
+    }
+
+    // 平面図: base（台座・ホーム・階段・自販機・ベンチ・信号支柱）は
+    // レール下、overlay（黄色帯・切替機構・屋根・案内看板・信号ヘッド）は
+    // 自レール本体直後（z順の位置）で描く。円柱は屋根を突き抜けて
+    // 見えるため平面図では描かない（J-28と同じ扱い）。
+    drawSceneryPlan(layer) {
+        const d = AUTO_TRANSFER_STATION_DIMS;
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.rotate(this.angle * Math.PI / 180);
+        ctx.translate(-d.trackOffset, 0); // 駅中心基準の局所座標へ
+        const rect = (u0, v0, u1, v1, fill, stroke) => {
+            ctx.fillStyle = fill;
+            ctx.fillRect(u0, v0, u1 - u0, v1 - v0);
+            if (stroke) {
+                ctx.strokeStyle = stroke;
+                ctx.lineWidth = 0.8;
+                ctx.strokeRect(u0, v0, u1 - u0, v1 - v0);
+            }
+        };
+        if (layer === 'base') {
+            // 四隅の張り出しを含む段付き輪郭の台座
+            ctx.beginPath();
+            const outline = [
+                [-40, 0], [40, 0], [40, 20], [36, 20], [36, 100],
+                [40, 100], [40, 120], [-40, 120], [-40, 100],
+                [-36, 100], [-36, 20], [-40, 20]
+            ];
+            outline.forEach(([u, v], i) => {
+                if (i === 0) ctx.moveTo(u, v); else ctx.lineTo(u, v);
+            });
+            ctx.closePath();
+            ctx.fillStyle = '#1a5fc0';
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(10,35,90,0.9)';
+            ctx.lineWidth = 0.8;
+            ctx.stroke();
+            // レール下の道床（一段低い濃い青の帯）
+            rect(13, 0, 27, 120, '#0d3a86', null);
+            rect(-27, 0, -13, 120, '#0d3a86', null);
+            rect(d.platformU0, d.platformV0, d.platformU1, d.platformV1,
+                 '#c9ccd2', 'rgba(70,75,85,0.85)');
+            // 階段開口部（段の縞で下りを示す）
+            rect(-5, 39, 5, 55, '#8b939d', 'rgba(55,60,70,0.9)');
+            ctx.strokeStyle = 'rgba(40,45,55,0.9)';
+            ctx.lineWidth = 0.8;
+            for (let i = 0; i < 6; i++) {
+                ctx.beginPath();
+                ctx.moveTo(-4, 40 + i * 2.3);
+                ctx.lineTo(4, 40 + i * 2.3);
+                ctx.stroke();
+            }
+            // 自販機・ベンチ
+            rect(-4, 56, 4, 70, '#f2f2f2', 'rgba(80,80,80,0.9)');
+            rect(-3, 74, 3, 86, '#14b8a6', 'rgba(8,90,80,0.9)');
+            // 四隅の信号支持柱（天板なし、柱上面が支持面）
+            [-35, 35].forEach(u => {
+                [8, 112].forEach(v => {
+                    rect(u - 2.3, v - 2.3, u + 2.3, v + 2.3,
+                         '#111827', 'rgba(0,0,0,0.95)');
+                });
+            });
+        } else if (layer === 'overlay') {
+            // ストップバーはレール上（中心線上）、スイッチは外側
+            rect(17.8, 16, 22.2, 56, '#ffd21f', 'rgba(150,110,0,0.9)');
+            rect(-22.2, 64, -17.8, 104, '#ffd21f', 'rgba(150,110,0,0.9)');
+            rect(29, 28, 34, 44, '#1a5fc0', 'rgba(10,35,90,0.9)');
+            rect(-34, 76, -29, 92, '#1a5fc0', 'rgba(10,35,90,0.9)');
+            rect(30, 33, 33, 39, '#ffd21f', 'rgba(150,110,0,0.9)');
+            rect(-33, 81, -30, 87, '#ffd21f', 'rgba(150,110,0,0.9)');
+            // ホーム両側の黄色帯（屋根より先に描き、縁だけ見せる）
+            rect(-d.yellowBandOuterU, d.platformV0 + 1,
+                 -d.yellowBandInnerU, d.platformV1 - 1, '#ffd21f', null);
+            rect(d.yellowBandInnerU, d.platformV0 + 1,
+                 d.yellowBandOuterU, d.platformV1 - 1, '#ffd21f', null);
+            // V字型屋根（中央の谷に線を入れ、左右で陰影を変える）
+            rect(d.roofU0, d.roofV0, 0, d.roofV1,
+                 '#f3e3b3', 'rgba(130,110,60,0.9)');
+            rect(0, d.roofV0, d.roofU1, d.roofV1,
+                 '#f8edc8', 'rgba(130,110,60,0.9)');
+            ctx.strokeStyle = 'rgba(110,90,45,0.95)';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.moveTo(0, d.roofV0);
+            ctx.lineTo(0, d.roofV1);
+            ctx.stroke();
+            // 案内看板2枚（屋根の上に薄い板として見せる）
+            [20, 82].forEach(v0 => {
+                rect(4.4, v0, 5.6, v0 + 18, '#0f766e',
+                     'rgba(5,60,55,0.95)');
+                rect(4.7, v0 + 1.5, 5.35, v0 + 16.5, '#f7e08a', null);
+            });
+            // 信号ヘッドと灯は内側（駅中央側）でレールに
+            // 垂直な面に置く。止まった列車から見える向き。
+            [-35, 35].forEach(u => {
+                [8, 112].forEach(v => {
+                    const inward = v < d.length / 2 ? 1 : -1;
+                    const headV0 = inward > 0 ? v + 2.3 : v - 3.4;
+                    const headV1 = inward > 0 ? v + 3.4 : v - 2.3;
+                    rect(u - 1.4, headV0, u + 1.4, headV1,
+                         '#1f2937', 'rgba(0,0,0,0.95)');
+                    const lampV0 = inward > 0 ? v + 3.4 : v - 3.9;
+                    const lampV1 = inward > 0 ? v + 3.9 : v - 3.4;
+                    rect(u - 1.15, lampV0, u - 0.15, lampV1,
+                         '#e63b1f', null);
+                    rect(u + 0.15, lampV0, u + 1.15, lampV1,
+                         '#22c55e', null);
+                });
+            });
+        }
+        ctx.restore();
+    }
+
+    draw(skipScenery = false) {
+        this._sync();
+        if (!skipScenery) this.drawSceneryPlan('base');
+        this.drawParts(this.components);
+        if (!skipScenery) this.drawSceneryPlan('overlay');
+    }
+
+    toShortcut() { return 'FA'; }
+    getRailType() { return 'stationAutoTransfer'; }
+    getRailOptions() { return {}; }
+    toggleType() {}
+    toggleReverse() {}
+}

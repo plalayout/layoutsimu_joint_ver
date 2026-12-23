@@ -59,7 +59,8 @@ function generateRailId(railType) {
         'quarterV': 'QV',
         'quarterC': 'QC',
         'joint': 'J',
-        'stationJ28': 'F28_'
+        'stationJ28': 'F28_',
+        'stationAutoTransfer': 'FA_'
     };
     const prefix = prefixes[railType] || 'R';
     return `${prefix}${nextRailIdSerial++}`;
@@ -226,6 +227,9 @@ function addRailByType(railType, options = {}) {
         // ===== 情景部品（F系列） =====
         case 'stationJ28':
             rail = new StationJ28Rail(lastEndpoint.x, lastEndpoint.y, id, options);
+            break;
+        case 'stationAutoTransfer':
+            rail = new AutoTransferStationRail(lastEndpoint.x, lastEndpoint.y, id, options);
             break;
 
         case 'slide':

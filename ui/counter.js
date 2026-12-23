@@ -7,7 +7,8 @@ const COUNTER_NON_RAIL_CATEGORIES = new Set([
     '旗（メモ）',
     '旗（セクション境界）',
     '凸凸Joint',
-    '駅（J-28）'
+    '駅（J-28）',
+    '駅（自動のりかえ）'
 ]);
 
 // 表示順。カテゴリ名の前方一致で判定し、未知カテゴリは最後に置く。
@@ -21,6 +22,7 @@ const COUNTER_CATEGORY_ORDER = [
     '複線直線', '複線カーブ', '複線渡り', '複線T.O.',
     '1/4', '1/6',
     '旗（メモ）', '旗（セクション境界）', '凸凸Joint', '駅（J-28）',
+    '駅（自動のりかえ）',
     'その他'
 ];
 
@@ -131,6 +133,8 @@ function counterCategory(rail) {
             return '凸凸Joint';
         case 'stationJ28':
             return '駅（J-28）';
+        case 'stationAutoTransfer':
+            return '駅（自動のりかえ）';
     }
 
     if (normalized.startsWith('quarter')) {
