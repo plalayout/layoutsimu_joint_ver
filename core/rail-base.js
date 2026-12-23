@@ -78,6 +78,22 @@ class RailBase {
         throw new Error('getRailOptions() must be implemented by subclass');
     }
     
+    // 情景部品（駅・踏切・鉄橋・トンネル等）の立体定義。
+    // 走行線の中心線とは別に、レール局所座標（横u・縦v・相対z）で
+    // box / prism を返す。既定では情景立体を持たない。
+    getScenerySolids() {
+        return [];
+    }
+
+    // 情景部品を含む平面占有範囲（ワールド座標の点列）。
+    // 当たり判定・画面外判定・将来の干渉判定で使う。
+    getFootprint() {
+        return [];
+    }
+
+    // 平面図の情景描画。layer='base' はレール下、'overlay' はレール上。
+    drawSceneryPlan(layer) {}
+
     getEndpointsZ() {
         const eps = this.getEndpoints();
         eps.forEach(ep => {

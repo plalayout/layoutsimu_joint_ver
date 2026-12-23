@@ -58,7 +58,8 @@ function generateRailId(railType) {
         'quarter': 'Q',
         'quarterV': 'QV',
         'quarterC': 'QC',
-        'joint': 'J'
+        'joint': 'J',
+        'stationJ28': 'F28_'
     };
     const prefix = prefixes[railType] || 'R';
     return `${prefix}${nextRailIdSerial++}`;
@@ -221,6 +222,11 @@ function addRailByType(railType, options = {}) {
             rail = new SlopeCurveRail(lastEndpoint.x, lastEndpoint.y, id, slopeCurveType, slopeCurveOptions);
             break;
         }
+
+        // ===== 情景部品（F系列） =====
+        case 'stationJ28':
+            rail = new StationJ28Rail(lastEndpoint.x, lastEndpoint.y, id, options);
+            break;
 
         case 'slide':
             const slideOffset = options.reversed ? -D_TRACK_WIDTH : D_TRACK_WIDTH;

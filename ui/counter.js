@@ -6,7 +6,8 @@
 const COUNTER_NON_RAIL_CATEGORIES = new Set([
     '旗（メモ）',
     '旗（セクション境界）',
-    '凸凸Joint'
+    '凸凸Joint',
+    '駅（J-28）'
 ]);
 
 // 表示順。カテゴリ名の前方一致で判定し、未知カテゴリは最後に置く。
@@ -19,7 +20,7 @@ const COUNTER_CATEGORY_ORDER = [
     'R-13', 'R-22', 'R-15', 'R-17三方向', 'R-30三角',
     '複線直線', '複線カーブ', '複線渡り', '複線T.O.',
     '1/4', '1/6',
-    '旗（メモ）', '旗（セクション境界）', '凸凸Joint',
+    '旗（メモ）', '旗（セクション境界）', '凸凸Joint', '駅（J-28）',
     'その他'
 ];
 
@@ -128,6 +129,8 @@ function counterCategory(rail) {
             return rail.breakGroup ? '旗（セクション境界）' : '旗（メモ）';
         case 'concavejoint':
             return '凸凸Joint';
+        case 'stationJ28':
+            return '駅（J-28）';
     }
 
     if (normalized.startsWith('quarter')) {
@@ -219,7 +222,7 @@ function displayRailCounter() {
         nonRailItem.style.background = '#eef3f8';
         nonRailItem.style.borderRadius = '3px';
         nonRailItem.style.fontWeight = 'bold';
-        nonRailItem.innerHTML = `別枠（旗・凸凸Joint）: ${nonRailTotal}個`;
+        nonRailItem.innerHTML = `別枠（旗・凸凸Joint・駅）: ${nonRailTotal}個`;
         container.appendChild(nonRailItem);
     }
 

@@ -230,6 +230,7 @@ const FS_LEGEND_CATS = {
         { label: 'N メモ',   color: '#aaaaaa', action: () => addRailByType('flag', { breakGroup: false }) },
         { label: 'Nb 境界',  color: '#888888', action: () => addRailByType('flag', { breakGroup: true  }) },
         { label: 'Na 凹接',  color: '#bbbbbb', action: () => addRailByType('concavejoint') },
+        { label: '駅 J-28',  color: '#aebdd2', action: () => addRailByType('stationJ28') },
         { sep: true },
         { label: '坂(上り)', color: '#FF8C00', action: () => addRailByType('slopeStr', { slopeDirection: 'up' }) },
         { label: '坂(下り)', color: '#FF8C00', action: () => addRailByType('slopeStr', { slopeDirection: 'down' }) },

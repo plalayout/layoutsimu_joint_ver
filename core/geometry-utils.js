@@ -237,6 +237,16 @@
 					}
 				});
 				
+				// 情景部品はホーム等の占有範囲も画面内判定に含める
+				if (typeof rail.getFootprint === 'function') {
+					rail.getFootprint().forEach(pt => {
+						minX = Math.min(minX, pt.x);
+						minY = Math.min(minY, pt.y);
+						maxX = Math.max(maxX, pt.x);
+						maxY = Math.max(maxY, pt.y);
+					});
+				}
+				
 				// 有効な端点が1つもない場合
 				if (minX === Infinity || maxX === -Infinity) {
 					console.warn('警告: レール', rail.id, 'の端点が取得できません');

@@ -17,6 +17,9 @@ const railShortcuts = {
     'L': { type: 'curve', options: { direction: 'left' } },
     'H': { type: 'halfStraight' },
     
+    // 情景部品（F系列: F＋商品番号。踏切・トンネル・鉄橋も同規則）
+    'F28': { type: 'stationJ28', options: {} },
+
     // フラグ / 凹凹アダプター
     'N':  { type: 'flag',          options: { breakGroup: false } },
     'Nb': { type: 'flag',          options: { breakGroup: true  } },
