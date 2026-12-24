@@ -1204,3 +1204,413 @@ class AutoTransferStationRail extends ComplexRail {
     toggleType() {}
     toggleReverse() {}
 }
+
+// ============================================================
+// IronBridgeJ04Rail — J-04 ニュー大鉄橋（保存記号 F04 / F04D）
+// ============================================================
+// レールと一体化して設置する情景部品（2026-12-23plalayout決定）。
+// 長さは直線レール2本分（160単位）。単線は中心線1本・端点2つ、
+// 複線は中心線2本（線間22単位）・端点4つで、端点順は複線直線と
+// 同じ eps[0]=1本目凹、eps[1]=1本目凸、eps[2]=2本目凹、
+// eps[3]=2本目凸とする。追加直後の進行マーカーは入ってきた線
+// （1本目）の延長側 eps[1]（凹進行配置では eps[0]）を優先する。
+// 中央には端点を作らないため、橋脚は両端だけに生成される。
+//
+// 寸法はSketchUp CAD採取値に基づく仮置き定数。CAD実寸は
+// 本体長430mm（直線2本分）、全幅単線79.5mm・複線138.5mm、
+// トラス内側空き幅単線49.5mm・複線108.5mm、トラス厚15mm、
+// 全高104mm、レール下面からトラス上端99mm・下5mm、
+// 複線線間60mm。換算は1単位=2.7mm、
+// 1層=66mm。局所座標は橋中心基準で u=横、v=凹端0→凸端160、
+// z=レール基準高さからの相対値（層単位）。
+const IRON_BRIDGE_J04_DIMS = {
+    length: RAIL_LENGTH * 2,
+    trackSpacing: D_TRACK_WIDTH,
+    singleInnerHalfU: 49.5 / 2 / 2.7,
+    doubleInnerHalfU: 108.5 / 2 / 2.7,
+    trussThickness: 15 / 2.7,
+    // A: トラス内側の位置は維持し、見かけの厚みは従来の30%にする。
+    trussThicknessScale: 0.3,
+    bottomZ: -5 / 66,
+    topZ: 99 / 66,
+    // CAD側面部材: 下弦節点58mm間隔、上弦節点は半パネル29mmずれ。
+    panelLength: 58 / 2.7,
+    firstBottomNodeV: 9 / 2.7,
+    // 上弦材はCAD側面部材でy=28.46〜395.54mm（長さ367.08mm）
+    // しかなく、橋端までは伸びない。節点と同じCAD座標換算で
+    // 配置し、端部斜材の上弦節点より少しだけ外で止める。
+    topChordStartMm: 28.46,
+    topChordEndMm: 395.54,
+    // 天井部材（CAD def 3）は単線・複線共通の同一部材で、
+    // 63.5×122.5mm、厚さ7mm、長辺方向に2区画の交差を持つ。
+    // 単線は長辺を橋の長手方向へ、複線は長辺を橋の幅方向へ
+    // 向けて両端寄りに1枚ずつ置き、中央部は開ける。
+    // 配置開始位置は橋端基準mmで、橋長方向の占有長さは
+    // 向きに応じて長辺122.5mm／短辺63.5mmになる。
+    ceilingMemberMm: { long: 122.5, short: 63.5, thickness: 7, bays: 2 },
+    ceilingPlacementStartsMm: { single: [33.5, 268], double: [33.5, 327] },
+    // 複線の中央支持部（CAD def 5）はトラス内側全幅108.5mm×
+    // 長さ49.5mm×厚さ5mmの板で、橋中央・レール下面にある。
+    // 2線の間と側面下部に赤く見える。単線の同部材は長手向きの
+    // 底盤状になるため、plalayout指示で描かない。
+    centerSupportDoubleMm: { width: 108.5, length: 49.5, thickness: 5 }
+};
+
+class IronBridgeJ04Rail extends ComplexRail {
+    constructor(x, y, id, options = {}) {
+        super(x, y, id, {
+            ...options,
+            color: options.color || COLORS.STRAIGHT.base,
+            highlightColor: options.highlightColor || COLORS.STRAIGHT.highlight
+        });
+        this.doubleTrack = !!(options.doubleTrack || options.double);
+        this.railType = this.doubleTrack ? 'bridgeJ04Double' : 'bridgeJ04Single';
+        this.length = IRON_BRIDGE_J04_DIMS.length;
+        this.isDoubleTrack = this.doubleTrack;
+        if (this.doubleTrack) {
+            this.endpointPairs = [[1, 3], [2, 4]];
+            // レール原点は1本目（中心基準u=-11）の凹端。
+            this.sceneryLocalOffset = {
+                u: IRON_BRIDGE_J04_DIMS.trackSpacing / 2, v: 0
+            };
+        }
+        this.canToggleReverse = false;
+        this.canToggleType = false;
+        this._sync();
+    }
+
+    _originLocalU() {
+        return this.doubleTrack
+            ? -IRON_BRIDGE_J04_DIMS.trackSpacing / 2 : 0;
+    }
+
+    _innerHalfU() {
+        const d = IRON_BRIDGE_J04_DIMS;
+        return this.doubleTrack ? d.doubleInnerHalfU : d.singleInnerHalfU;
+    }
+
+    _trussThickness() {
+        const d = IRON_BRIDGE_J04_DIMS;
+        return d.trussThickness * d.trussThicknessScale;
+    }
+
+    _outerHalfU() {
+        return this._innerHalfU() + this._trussThickness();
+    }
+
+    // 共通天井部材の配置。単線は長辺が橋長方向、複線は長辺が
+    // 橋幅方向になるため、橋長方向の占有長さだけが変わる。
+    // innerSideは橋中央側の端がv0側かv1側かを示す。
+    _ceilingMembers() {
+        const d = IRON_BRIDGE_J04_DIMS;
+        const member = d.ceilingMemberMm;
+        const starts = this.doubleTrack
+            ? d.ceilingPlacementStartsMm.double
+            : d.ceilingPlacementStartsMm.single;
+        const extentMm = this.doubleTrack ? member.short : member.long;
+        return starts.map((startMm, index) => ({
+            v0: startMm / 2.7,
+            v1: (startMm + extentMm) / 2.7,
+            bays: member.bays,
+            innerSide: index === 0 ? 'v1' : 'v0'
+        }));
+    }
+
+    _localToWorld(u, v) {
+        const a = this.angle * Math.PI / 180;
+        const cos = Math.cos(a), sin = Math.sin(a);
+        const du = u - this._originLocalU();
+        return {
+            x: this.x + du * cos - v * sin,
+            y: this.y + du * sin + v * cos
+        };
+    }
+
+    _worldToLocal(mx, my) {
+        const a = this.angle * Math.PI / 180;
+        const cos = Math.cos(a), sin = Math.sin(a);
+        const dx = mx - this.x, dy = my - this.y;
+        return {
+            u: cos * dx + sin * dy + this._originLocalU(),
+            v: -sin * dx + cos * dy
+        };
+    }
+
+    _buildComponents() {
+        this.components.length = 0;
+        const d = IRON_BRIDGE_J04_DIMS;
+        const centers = this.doubleTrack
+            ? [-d.trackSpacing / 2, d.trackSpacing / 2] : [0];
+        centers.forEach((centerU, index) => {
+            const origin = this._localToWorld(centerU, 0);
+            const track = new StraightRail(origin.x, origin.y,
+                this.id + '-track' + (index + 1), d.length, {
+                    color: this.color,
+                    highlightColor: this.highlightColor,
+                    z: this.z
+                });
+            track.angle = this.angle;
+            track.z = this.z;
+            track.isTrack = true;
+            this.components.push(track);
+        });
+    }
+
+    getEndpoints() {
+        this._sync();
+        const eps = [];
+        this.components.forEach((track, index) => {
+            const trackEps = track.getEndpoints();
+            eps.push({ ...trackEps[0],
+                id: this.id + '-' + (index * 2 + 1),
+                type: 'concave', z: this.z });
+            eps.push({ ...trackEps[1],
+                id: this.id + '-' + (index * 2 + 2),
+                type: 'convex', z: this.z });
+        });
+        return eps;
+    }
+
+    // 情景立体定義。走行線はcomponentsの直線中心線で扱い、
+    // 赤いトラス・天井フレームは中心線にしない。単線はレール底の
+    // 底盤・中央支持部を描かない（2026-12-24plalayout指示）。
+    // 複線はCADどおり橋中央の支持板をレール下面に描く。
+    getScenerySolids() {
+        const d = IRON_BRIDGE_J04_DIMS;
+        const inner = this._innerHalfU();
+        const outer = this._outerHalfU();
+        const solids = [];
+        const red = '#c92a20';
+        const edge = 'rgba(90,15,10,0.9)';
+        const box = (part, layer, u0, u1, v0, v1, z0, z1,
+                     color, extra = {}) => {
+            solids.push({ kind: 'box', part, layer, u0, u1, v0, v1,
+                          z0, z1, color, edgeColor: edge, ...extra });
+        };
+
+        const bottomNodes = [];
+        for (let i = 0; i < 8; i++) {
+            bottomNodes.push(d.firstBottomNodeV + i * d.panelLength);
+        }
+        const topNodes = bottomNodes.slice(0, 7)
+            .map(v => v + d.panelLength / 2);
+        [-1, 1].forEach(side => {
+            const u0 = side < 0 ? -outer : inner;
+            const u1 = side < 0 ? -inner : outer;
+            // 下弦材・上弦材。内側面（u=±inner）を固定し、
+            // トラス厚みは従来の30%とする（CAD主平面厚7mm、
+            // 弦材フランジ厚15mmに対しても細い側に寄せた値）。
+            box('trussChord', 'overlay', u0, u1, 0, d.length,
+                d.bottomZ, 0.10, red, { segmentLength: 10 });
+            // 上弦材の天端は橋端まで伸ばさない。CADの
+            // y=28.46〜395.54mmを節点と同じ換算で配置し、両端とも
+            // 端部斜材の上弦節点の少し外で止める（全長にすると
+            // 天端が橋端へ張り出して見える）。
+            box('trussChord', 'overlay', u0, u1,
+                d.topChordStartMm / 2.7, d.topChordEndMm / 2.7,
+                d.topZ - 0.16, d.topZ, red, { segmentLength: 10 });
+            // 端柱はCADどおり両端の短い柱のみで、太い門型
+            // フレームにはしない。天端は下弦材上面で止め、
+            // 端部斜材が上弦節点へ上がる。
+            [0, d.length].forEach(v => {
+                box('trussEndPost', 'overlay', u0, u1,
+                    Math.max(0, v - 1.0), Math.min(d.length, v + 1.0),
+                    d.bottomZ, 0.10, red);
+            });
+            // 斜材はCADどおりWarren型。下弦節点と半パネルずれた
+            // 上弦節点を交互につなぎ、二等辺三角形が連なる。
+            // 垂直材は途中パネルには置かない。
+            topNodes.forEach((topV, i) => {
+                [[bottomNodes[i], topV], [topV, bottomNodes[i + 1]]]
+                    .forEach(([v0, v1], j) => {
+                        solids.push({ kind: 'beam',
+                            part: 'trussDiagonal', layer: 'overlay',
+                            u0, u1, v0,
+                            z0: j === 0 ? 0.08 : d.topZ - 0.14,
+                            v1,
+                            z1: j === 0 ? d.topZ - 0.14 : 0.08,
+                            halfWidth: 0.045, color: red,
+                            edgeColor: edge });
+                    });
+            });
+        });
+
+        // 複線の中央支持板。トラス内側全幅・橋中央に置き、
+        // レール下面（z=0）から下へ5mm分とする。base層で
+        // レールより先に描くため、平面図では2線の間に見える。
+        if (this.doubleTrack) {
+            const supportLength = d.centerSupportDoubleMm.length / 2.7;
+            box('centerSupport', 'base', -inner, inner,
+                d.length / 2 - supportLength / 2,
+                d.length / 2 + supportLength / 2,
+                d.bottomZ, 0, red,
+                { segmentLength: 6, uSegmentWidth: 8 });
+        }
+
+        // 天井は全体に張らず、共通天井部材を両端寄りに置いて
+        // 四角枠と交差ビームを描き、中央部は開ける。単線は
+        // 長辺が橋長方向で長さ方向2区画、複線は長辺が橋幅方向で
+        // 幅方向2区画になる。区画の境目（単線は横材、複線は
+        // 中央長手梁）も同じ部材定義から生成する。
+        const ceilingZ = d.topZ - 0.08;
+        this._ceilingMembers().forEach(member => {
+            const { v0, v1, bays } = member;
+            const crossBeamVs = this.doubleTrack
+                ? [v0, v1]
+                : Array.from({ length: bays + 1 },
+                    (_, i) => v0 + (v1 - v0) * i / bays);
+            crossBeamVs.forEach(v => {
+                box('ceilingCrossBeam', 'overlay', -outer, outer,
+                    v - 0.7, v + 0.7, d.topZ - 0.16, d.topZ, red,
+                    { uSegmentWidth: 4 });
+            });
+            // 天井部材の長辺側枠。トラス内側面に沿って両端の横材を
+            // つなぎ、四角枠が欠けて見えないようにする。
+            [-1, 1].forEach(side => {
+                const u0 = side < 0 ? -inner : inner - 1.4;
+                box('ceilingSideBeam', 'overlay', u0, u0 + 1.4,
+                    v0, v1, d.topZ - 0.16, d.topZ, red,
+                    { segmentLength: 4 });
+            });
+            const bayRects = this.doubleTrack
+                ? [[-inner, 0, v0, v1], [0, inner, v0, v1]]
+                : Array.from({ length: bays }, (_, i) => [
+                    -inner, inner,
+                    v0 + (v1 - v0) * i / bays,
+                    v0 + (v1 - v0) * (i + 1) / bays]);
+            bayRects.forEach(([u0, u1, bayV0, bayV1]) => {
+                [[u0, bayV0, u1, bayV1], [u1, bayV0, u0, bayV1]]
+                    .forEach(([uu0, vv0, uu1, vv1]) => {
+                        solids.push({ kind: 'beam3d',
+                            part: 'ceilingDiagonal', layer: 'overlay',
+                            p0: [uu0, vv0, ceilingZ],
+                            p1: [uu1, vv1, ceilingZ],
+                            halfWidth: 0.65, halfThickness: 0.07,
+                            segments: 8,
+                            color: red, edgeColor: edge });
+                    });
+            });
+            if (this.doubleTrack) {
+                // 中央長手梁は両端の横材まで届かせ、天井枠の中で
+                // 自由端がでっぱって見えないようにする。
+                box('ceilingCenterBeam', 'overlay', -0.7, 0.7,
+                    v0, v1, d.topZ - 0.16, d.topZ, red,
+                    { segmentLength: 4 });
+            }
+        });
+        return solids;
+    }
+
+    getFootprint() {
+        const d = IRON_BRIDGE_J04_DIMS;
+        const outer = this._outerHalfU();
+        return [
+            this._localToWorld(-outer, 0),
+            this._localToWorld(outer, 0),
+            this._localToWorld(outer, d.length),
+            this._localToWorld(-outer, d.length)
+        ];
+    }
+
+    contains(mx, my) {
+        const d = IRON_BRIDGE_J04_DIMS;
+        const { u, v } = this._worldToLocal(mx, my);
+        return Math.abs(u) <= this._outerHalfU() &&
+               v >= 0 && v <= d.length;
+    }
+
+    // 平面図: 単線は底盤を描かず、複線は中央支持板をbase層で
+    // レール下に描く。薄いトラス側帯と両端寄り天井区画の
+    // 枠・交差線は自レール本体直後に描き、天井中央部は開ける。
+    drawSceneryPlan(layer) {
+        const d = IRON_BRIDGE_J04_DIMS;
+        const inner = this._innerHalfU();
+        const outer = this._outerHalfU();
+        const thickness = this._trussThickness();
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.rotate(this.angle * Math.PI / 180);
+        ctx.translate(-this._originLocalU(), 0);
+        if (layer === 'base') {
+            if (this.doubleTrack) {
+                const supportLength =
+                    d.centerSupportDoubleMm.length / 2.7;
+                ctx.fillStyle = '#c92a20';
+                ctx.strokeStyle = 'rgba(90,15,10,0.95)';
+                ctx.lineWidth = 0.8;
+                ctx.fillRect(-inner, d.length / 2 - supportLength / 2,
+                    inner * 2, supportLength);
+                ctx.strokeRect(-inner, d.length / 2 - supportLength / 2,
+                    inner * 2, supportLength);
+            }
+            ctx.restore();
+            return;
+        }
+        if (layer !== 'overlay') {
+            ctx.restore();
+            return;
+        }
+        // トラス側帯（内側位置固定、厚みは従来の30%）
+        ctx.fillStyle = '#c92a20';
+        ctx.strokeStyle = 'rgba(90,15,10,0.95)';
+        ctx.lineWidth = 0.8;
+        [-1, 1].forEach(side => {
+            const u0 = side < 0 ? -outer : inner;
+            ctx.fillRect(u0, 0, thickness, d.length);
+            ctx.strokeRect(u0, 0, thickness, d.length);
+        });
+        // 天井は共通部材の両端寄り配置だけに枠・境目・交差線を
+        // 描き、中央部は開ける（塗りつぶしなし）。複線中央線は
+        // 両端の横材まで届かせる。
+        ctx.strokeStyle = 'rgba(160,25,15,0.95)';
+        this._ceilingMembers().forEach(member => {
+            const { v0, v1, bays } = member;
+            ctx.lineWidth = 1.4;
+            ctx.strokeRect(-outer, v0, outer * 2, v1 - v0);
+            ctx.lineWidth = 1.1;
+            ctx.beginPath();
+            // 長辺側枠（トラス内側面）
+            ctx.moveTo(-inner, v0);
+            ctx.lineTo(-inner, v1);
+            ctx.moveTo(inner, v0);
+            ctx.lineTo(inner, v1);
+            if (this.doubleTrack) {
+                ctx.moveTo(0, v0);
+                ctx.lineTo(0, v1);
+            } else {
+                for (let i = 1; i < bays; i++) {
+                    const v = v0 + (v1 - v0) * i / bays;
+                    ctx.moveTo(-outer, v);
+                    ctx.lineTo(outer, v);
+                }
+            }
+            const bayRects = this.doubleTrack
+                ? [[-inner, 0, v0, v1], [0, inner, v0, v1]]
+                : Array.from({ length: bays }, (_, i) => [
+                    -inner, inner,
+                    v0 + (v1 - v0) * i / bays,
+                    v0 + (v1 - v0) * (i + 1) / bays]);
+            bayRects.forEach(([u0, u1, bayV0, bayV1]) => {
+                ctx.moveTo(u0, bayV0);
+                ctx.lineTo(u1, bayV1);
+                ctx.moveTo(u1, bayV0);
+                ctx.lineTo(u0, bayV1);
+            });
+            ctx.stroke();
+        });
+        ctx.restore();
+    }
+
+    draw(skipScenery = false) {
+        this._sync();
+        if (!skipScenery) this.drawSceneryPlan('base');
+        this.drawParts(this.components);
+        if (!skipScenery) this.drawSceneryPlan('overlay');
+    }
+
+    toShortcut() { return this.doubleTrack ? 'F04D' : 'F04'; }
+    getRailType() { return this.railType; }
+    getRailOptions() { return { doubleTrack: this.doubleTrack }; }
+    toggleType() {}
+    toggleReverse() {}
+}

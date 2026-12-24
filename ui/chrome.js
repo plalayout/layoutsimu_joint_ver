@@ -232,6 +232,8 @@ const FS_LEGEND_CATS = {
         { label: 'Na 凹接',  color: '#bbbbbb', action: () => addRailByType('concavejoint') },
         { label: '駅 J-28',  color: '#aebdd2', action: () => addRailByType('stationJ28') },
         { label: '自動のりかえ駅', color: '#f6e7b8', action: () => addRailByType('stationAutoTransfer') },
+        { label: '鉄橋 J-04単線', color: '#d93a2b', action: () => addRailByType('bridgeJ04Single') },
+        { label: '鉄橋 J-04複線', color: '#d93a2b', action: () => addRailByType('bridgeJ04Double') },
         { sep: true },
         { label: '坂(上り)', color: '#FF8C00', action: () => addRailByType('slopeStr', { slopeDirection: 'up' }) },
         { label: '坂(下り)', color: '#FF8C00', action: () => addRailByType('slopeStr', { slopeDirection: 'down' }) },

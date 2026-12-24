@@ -3,12 +3,15 @@
 // ==========================================
 
 // 旗と凸凸Jointはゼロ長部品のため、レール合計には含めず別枠で数える。
+// 駅・鉄橋本体も別枠とする。ただしJ-04鉄橋に付属する基本直線は、
+// 単線1個につき2本、複線1個につき4本を直線として数える。
 const COUNTER_NON_RAIL_CATEGORIES = new Set([
     '旗（メモ）',
     '旗（セクション境界）',
     '凸凸Joint',
     '駅（J-28）',
-    '駅（自動のりかえ）'
+    '駅（自動のりかえ）',
+    '鉄橋（J-04）'
 ]);
 
 // 表示順。カテゴリ名の前方一致で判定し、未知カテゴリは最後に置く。
@@ -22,7 +25,7 @@ const COUNTER_CATEGORY_ORDER = [
     '複線直線', '複線カーブ', '複線渡り', '複線T.O.',
     '1/4', '1/6',
     '旗（メモ）', '旗（セクション境界）', '凸凸Joint', '駅（J-28）',
-    '駅（自動のりかえ）',
+    '駅（自動のりかえ）', '鉄橋（J-04）',
     'その他'
 ];
 
@@ -135,6 +138,10 @@ function counterCategory(rail) {
             return '駅（J-28）';
         case 'stationAutoTransfer':
             return '駅（自動のりかえ）';
+        case 'bridgeJ04Single':
+        case 'bridgeJ04Double':
+            // J-04は単線・複線を分けず、鉄橋本体を1分類で合算する。
+            return '鉄橋（J-04）';
     }
 
     if (normalized.startsWith('quarter')) {
@@ -162,12 +169,26 @@ function counterCategory(rail) {
     return 'その他';
 }
 
+// J-04鉄橋に付属する基本直線の本数。単線は直線2本分、
+// 複線は2線とも直線2本分で4本として数える。
+function counterBridgeAttachedStraights(rail) {
+    const railType = counterRailType(rail);
+    if (railType === 'bridgeJ04Single') return 2;
+    if (railType === 'bridgeJ04Double') return 4;
+    return 0;
+}
+
 function countRails() {
     const counter = {};
 
     rails.forEach(rail => {
         const key = counterCategory(rail);
         counter[key] = (counter[key] || 0) + 1;
+
+        const attachedStraights = counterBridgeAttachedStraights(rail);
+        if (attachedStraights > 0) {
+            counter['直線'] = (counter['直線'] || 0) + attachedStraights;
+        }
     });
 
     return counter;
@@ -181,6 +202,8 @@ function counterCategoryRank(name) {
 
 function displayRailCounter() {
     const counter = countRails();
+    const bridgeAttachedStraights = rails.reduce((sum, rail) =>
+        sum + counterBridgeAttachedStraights(rail), 0);
     const container = document.getElementById('railCounterContent');
     container.innerHTML = '';
 
@@ -197,11 +220,14 @@ function displayRailCounter() {
             ? '#eef3f8' : 'white';
         item.style.borderRadius = '3px';
         const unit = COUNTER_NON_RAIL_CATEGORIES.has(name) ? '個' : '本';
-        item.innerHTML = `<strong>${name}</strong>: ${count}${unit}`;
+        const note = name === '直線' && bridgeAttachedStraights > 0
+            ? `（鉄橋付属${bridgeAttachedStraights}本含む）` : '';
+        item.innerHTML = `<strong>${name}</strong>: ${count}${unit}${note}`;
         container.appendChild(item);
     });
 
-    // レール合計には旗・凸凸Jointを含めず、別枠で合計する。
+    // レール合計には旗・凸凸Joint・駅・鉄橋本体を含めず、別枠で合計する。
+    // 鉄橋付属の基本直線は「直線」に加算済みのため、レール合計に含まれる。
     let railTotal = 0;
     let nonRailTotal = 0;
     Object.entries(counter).forEach(([name, count]) => {
@@ -226,7 +252,7 @@ function displayRailCounter() {
         nonRailItem.style.background = '#eef3f8';
         nonRailItem.style.borderRadius = '3px';
         nonRailItem.style.fontWeight = 'bold';
-        nonRailItem.innerHTML = `別枠（旗・凸凸Joint・駅）: ${nonRailTotal}個`;
+        nonRailItem.innerHTML = `別枠（旗・凸凸Joint・駅・鉄橋）: ${nonRailTotal}個`;
         container.appendChild(nonRailItem);
     }
 

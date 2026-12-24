@@ -21,6 +21,9 @@ const railShortcuts = {
     'F28': { type: 'stationJ28', options: {} },
     // 自動のりかえ駅は商品番号が確認できないためFA（A=Automatic）
     'FA': { type: 'stationAutoTransfer', options: {} },
+    // J-04鉄橋。F04DはF04より長いため最長一致で先に判定される
+    'F04': { type: 'bridgeJ04Single', options: { doubleTrack: false } },
+    'F04D': { type: 'bridgeJ04Double', options: { doubleTrack: true } },
 
     // フラグ / 凹凹アダプター
     'N':  { type: 'flag',          options: { breakGroup: false } },

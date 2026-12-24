@@ -2451,6 +2451,81 @@ function sceneryFaceItems(rail, alpha) {
         }
     });
     expandedSolids.forEach(solid => {
+        if (solid.kind === 'beam') {
+            // 鉄橋トラスの斜材。v-z平面内の線分に太さを持たせ、
+            // 横方向（u）の厚みを持つ直方体状の面に分解する。
+            const dv = solid.v1 - solid.v0;
+            const dz = solid.z1 - solid.z0;
+            const len = Math.hypot(dv, dz) || 1;
+            const pv = -dz / len * (solid.halfWidth || 0.05);
+            const pz = dv / len * (solid.halfWidth || 0.05);
+            const a = [solid.v0 + pv, solid.z0 + pz];
+            const b = [solid.v1 + pv, solid.z1 + pz];
+            const c = [solid.v1 - pv, solid.z1 - pz];
+            const d = [solid.v0 - pv, solid.z0 - pz];
+            // 両側面（法線は横方向）
+            addFace(solid,
+                [[solid.u0, a[0], a[1]], [solid.u0, b[0], b[1]],
+                 [solid.u0, c[0], c[1]], [solid.u0, d[0], d[1]]],
+                -1, 0, null);
+            addFace(solid,
+                [[solid.u1, b[0], b[1]], [solid.u1, a[0], a[1]],
+                 [solid.u1, d[0], d[1]], [solid.u1, c[0], c[1]]],
+                1, 0, null);
+            // 上下の狭い面
+            addFace(solid,
+                [[solid.u0, a[0], a[1]], [solid.u1, a[0], a[1]],
+                 [solid.u1, b[0], b[1]], [solid.u0, b[0], b[1]]],
+                null, null, 1.08);
+            addFace(solid,
+                [[solid.u0, d[0], d[1]], [solid.u0, c[0], c[1]],
+                 [solid.u1, c[0], c[1]], [solid.u1, d[0], d[1]]],
+                null, null, 0.72);
+            return;
+        }
+        if (solid.kind === 'beam3d') {
+            // 任意方向の梁（鉄橋天井の交差ビーム等）。平面方向の
+            // 法線で幅を持たせ、上下方向の厚みを持つ面に分解する。
+            // 長い梁を1面で代表させると面重心の深度で前後関係が
+            // 崩れ、端部が上弦材等に覆われて欠けて見えるため、
+            // segments指定時は長さ方向に分割して局所深度で並べる。
+            // 分割内部境界には辺線を描かない。
+            const [x0, y0, z0] = solid.p0;
+            const [x1, y1, z1] = solid.p1;
+            const dx = x1 - x0, dy = y1 - y0;
+            const len = Math.hypot(dx, dy) || 1;
+            const nx = -dy / len, ny = dx / len;
+            const hw = solid.halfWidth || 0.5;
+            const ht = solid.halfThickness || 0.05;
+            const segN = Math.max(1, solid.segments || 1);
+            for (let i = 0; i < segN; i++) {
+                const t0 = i / segN, t1 = (i + 1) / segN;
+                const sx0 = x0 + dx * t0, sy0 = y0 + dy * t0;
+                const sx1 = x0 + dx * t1, sy1 = y0 + dy * t1;
+                const sz0 = z0 + (z1 - z0) * t0;
+                const sz1 = z0 + (z1 - z0) * t1;
+                const first = i === 0, last = i === segN - 1;
+                const a = [sx0 + nx * hw, sy0 + ny * hw];
+                const b = [sx1 + nx * hw, sy1 + ny * hw];
+                const c = [sx1 - nx * hw, sy1 - ny * hw];
+                const e = [sx0 - nx * hw, sy0 - ny * hw];
+                // 上面
+                addFace(solid,
+                    [[a[0], a[1], sz0 + ht], [b[0], b[1], sz1 + ht],
+                     [c[0], c[1], sz1 + ht], [e[0], e[1], sz0 + ht]],
+                    null, null, 1.08, [true, last, true, first]);
+                // 両側面
+                addFace(solid,
+                    [[a[0], a[1], sz0 - ht], [b[0], b[1], sz1 - ht],
+                     [b[0], b[1], sz1 + ht], [a[0], a[1], sz0 + ht]],
+                    nx, ny, null, [true, last, true, first]);
+                addFace(solid,
+                    [[c[0], c[1], sz1 - ht], [e[0], e[1], sz0 - ht],
+                     [e[0], e[1], sz0 + ht], [c[0], c[1], sz1 + ht]],
+                    -nx, -ny, null, [true, first, true, last]);
+            }
+            return;
+        }
         if (solid.kind === 'cylinder') {
             // 円柱は多角柱で近似する。上面は屋根下で常時隠れるため
             // 描かず（hideTop）、側面の稜線も引かず陰影で丸みを示す。

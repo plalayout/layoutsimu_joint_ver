@@ -60,7 +60,9 @@ function generateRailId(railType) {
         'quarterC': 'QC',
         'joint': 'J',
         'stationJ28': 'F28_',
-        'stationAutoTransfer': 'FA_'
+        'stationAutoTransfer': 'FA_',
+        'bridgeJ04Single': 'F04_',
+        'bridgeJ04Double': 'F04D_'
     };
     const prefix = prefixes[railType] || 'R';
     return `${prefix}${nextRailIdSerial++}`;
@@ -230,6 +232,14 @@ function addRailByType(railType, options = {}) {
             break;
         case 'stationAutoTransfer':
             rail = new AutoTransferStationRail(lastEndpoint.x, lastEndpoint.y, id, options);
+            break;
+        case 'bridgeJ04Single':
+            rail = new IronBridgeJ04Rail(lastEndpoint.x, lastEndpoint.y, id,
+                { ...options, doubleTrack: false });
+            break;
+        case 'bridgeJ04Double':
+            rail = new IronBridgeJ04Rail(lastEndpoint.x, lastEndpoint.y, id,
+                { ...options, doubleTrack: true });
             break;
 
         case 'slide':
