@@ -1220,8 +1220,12 @@ class AutoTransferStationRail extends ComplexRail {
 // 本体長430mm（直線2本分）、全幅単線79.5mm・複線138.5mm、
 // トラス内側空き幅単線49.5mm・複線108.5mm、トラス厚15mm、
 // 全高104mm、レール下面からトラス上端99mm・下5mm、
-// 複線線間60mm。換算は1単位=2.7mm、
-// 1層=66mm。局所座標は橋中心基準で u=横、v=凹端0→凸端160、
+// 複線線間60mm。換算は1単位=2.7mm、1層=66mm。
+// ただしトラス高さは2026-12-24plalayout指示で、CADの
+// 99mm（約1.50層）ではなく橋脚と同じ高さに合わせ、
+// さらに同日の追加指示でレール基準から上0.95層を上限とする。
+// 下側の張り出し
+// 5mmは維持する。局所座標は橋中心基準で u=横、v=凹端0→凸端160、
 // z=レール基準高さからの相対値（層単位）。
 const IRON_BRIDGE_J04_DIMS = {
     length: RAIL_LENGTH * 2,
@@ -1232,7 +1236,7 @@ const IRON_BRIDGE_J04_DIMS = {
     // A: トラス内側の位置は維持し、見かけの厚みは従来の30%にする。
     trussThicknessScale: 0.3,
     bottomZ: -5 / 66,
-    topZ: 99 / 66,
+    topZ: 0.95,
     // CAD側面部材: 下弦節点58mm間隔、上弦節点は半パネル29mmずれ。
     panelLength: 58 / 2.7,
     firstBottomNodeV: 9 / 2.7,

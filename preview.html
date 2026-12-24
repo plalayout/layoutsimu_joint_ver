@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>駅部品プレビュー — ToyTrain</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #20242a; color: #eee; font-family: sans-serif; font-size: 13px; overflow: hidden; }
+  #controls {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 10;
+    background: #2c313a; border-bottom: 1px solid #4a505c;
+    padding: 6px 8px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  }
+  #controls select, #controls button {
+    font-size: 13px; padding: 3px 8px; background: #454c59; color: #eee;
+    border: 1px solid #6a7282; border-radius: 4px; cursor: pointer;
+  }
+  #controls button.active { background: #1565c0; border-color: #90caf9; }
+  #controls input[type=range] { width: 90px; vertical-align: middle; }
+  #controls label { white-space: nowrap; display: flex; align-items: center; gap: 3px; }
+  #controls .seg { display: flex; }
+  #controls .seg button:first-child { border-radius: 4px 0 0 4px; }
+  #controls .seg button:last-child { border-radius: 0 4px 4px 0; border-left: none; }
+  canvas { display: block; cursor: grab; touch-action: none; }
+  canvas:active { cursor: grabbing; }
+  #info {
+    position: fixed; bottom: 6px; left: 6px; right: 6px; z-index: 10;
+    font-size: 12px; color: #cfd6e4; background: rgba(0,0,0,0.55);
+    padding: 5px 9px; border-radius: 4px; pointer-events: none; line-height: 1.5;
+  }
+</style>
+</head>
+<body>
+
+<div id="controls">
+  <label>部品:
+    <select id="partType">
+      <option value="urban">都会の駅 J-13（仮 F13）</option>
+      <option value="subway">地下鉄駅・地下の駅（仮 F26、クリーム色）</option>
+      <option value="underground">地下直線レール R-25（仮 F25）</option>
+      <option value="j28">参考: 街の駅 J-28（F28、実装済み）</option>
+    </select>
+  </label>
+  <span class="seg" role="group" aria-label="表示切替">
+    <button id="viewIso">立体</button>
+    <button id="viewPlan" class="active">平面</button>
+  </span>
+  <button id="rotLeft" title="立体回転 左45°">⟲</button>
+  <button id="rotRight" title="立体回転 右45°">⟳</button>
+  <label>部品角度:
+    <input type="range" id="angle" min="0" max="359" step="5" value="0">
+    <span id="angleVal">0</span>°
+  </label>
+  <label><input type="checkbox" id="showGrid" checked> グリッド</label>
+  <label><input type="checkbox" id="showFrame" checked> 共通枠80×40×1層</label>
+  <label><input type="checkbox" id="showEndpoints" checked> 端点</label>
+  <label><input type="checkbox" id="showScenery" checked> 情景</label>
+  <label><input type="checkbox" id="showRails" checked> レール</label>
+  <label><input type="checkbox" id="roofAlpha" checked> 平面で屋根半透明</label>
+  <button id="btnZoomIn">＋</button>
+  <button id="btnZoomOut">－</button>
+  <button id="btnReset">中央</button>
+</div>
+
+<canvas id="canvas" width="1600" height="1000"></canvas>
+<div id="info">-</div>
+
+<!-- 現行モジュールをそのまま読み込む（本体 index.html と同じ順序のうち描画に必要な分）。
+     本体への組み込みはまだ行わず、このページ内だけの試作として表示する。 -->
+<script src="core/constants.js"></script>
+<script src="core/geometry-utils.js"></script>
+<script src="core/rail-base.js"></script>
+<script src="rails/simple.js"></script>
+<script src="rails/points.js"></script>
+<script src="rails/double.js"></script>
+<script src="rails/special.js"></script>
+<script src="editor/render.js"></script>
+
+<script>
+'use strict';
+// ============================================================
+// 駅部品プレビュー（試作専用。本体のパレット・保存・カウントには未組み込み）
+// 共通枠: 長さ直線1本 80単位 × 幅1/2本 40単位 × 高さ1層。
+// 局所座標は既存情景部品と同じ u=横（凸を前として左が負）、
+// v=縦（凹端0→凸端80）、z=レール基準からの相対値（層単位）。
+// 線路中心 u=0、共通枠は駅直方体の真ん中をレールが通る u=-20〜+20。
+// 都会の駅・地下鉄駅・地下レールは写真比率の仮置きで、
+// 実測・CADが取れたら寸法定数だけ差し替える前提。
+// ============================================================
+const PREVIEW_FRAME = { u0: -20, u1: 20, v0: 0, v1: RAIL_LENGTH, topZ: 1.0 };
+// 試作3部品のレールは実物に合わせて灰色にする（参考J-28は本体色のまま）。
+const PREVIEW_RAIL_COLOR = '#8a919c';
+const PREVIEW_RAIL_HIGHLIGHT = '#c7ccd4';
+// 地下レールの柱はレール長方向の幅5、ピッチ12.5で等間隔（両端は枠端に一致）。
+const PREVIEW_PILLAR_STARTS = [0, 12.5, 25, 37.5, 50, 62.5, 75];
+
+// 底部はレール部分（幅14、u=-7〜7）を避けて左右に分割し、
+// レール構造が底部に重なって見えなくならないようにする。
+function addSplitBase(box, z1, color) {
+    box('baseLeft', 'base', -20, -7, 0, 80, 0, z1, color);
+    box('baseRight', 'base', 7, 20, 0, 80, 0, z1, color);
+}
+
+// 都会の駅・地下鉄駅で共通のストップスイッチ。
+// 街の駅のボタン式ではなく、レール軸方向に長く横方向に薄い黄色い棒状レバー。
+function addStopRodSwitches(box) {
+    // 左側（ホーム側）。券売機・自販機の前に棒が来る位置。
+    box('switchBaseLeft', 'base', -17.2, -14.8, 35, 45, 0.10, 0.24, '#6b7280');
+    box('switchRodLeft', 'overlay', -16.4, -15.0, 34, 46, 0.27, 0.39, '#ffd21f');
+    // 右側（反対側）
+    box('switchBaseRight', 'base', 14.8, 17.2, 35, 45, 0.10, 0.24, '#6b7280');
+    box('switchRodRight', 'overlay', 15.0, 16.4, 34, 46, 0.27, 0.39, '#ffd21f');
+}
+
+// 左隅下へ降りる階段。都会の駅・地下鉄駅共通で、
+// レール長方向に2ずつの3段（隅v=0からv=6、上面はホーム高さ0.30へ上がる）。
+function addLowerStairs(box, part) {
+    for (let i = 0; i < 3; i++) {
+        box(part, 'base', -17, -14.2, i * 2, i * 2 + 2,
+            0.10, 0.16 + i * 0.07, '#7d838e');
+    }
+}
+
+const PREVIEW_PARTS = {
+    urban: {
+        label: '都会の駅 J-13（仮 F13）',
+        note: 'レール中心・駅範囲u=-20〜20、灰色レール、底部はレールを避けて分割。狭いホーム/屋根、両側の軸方向棒状スイッチ、左隅下の3段階段・駅名看板・自販機・券売機。写真比率の仮置き。',
+        solids() {
+            const s = [];
+            const box = (part, layer, u0, u1, v0, v1, z0, z1, color, edge) =>
+                s.push({ kind: 'box', part, layer, u0, u1, v0, v1, z0, z1,
+                         color, edgeColor: edge || 'rgba(40,45,55,0.75)' });
+            // 土台はレール部分を避けて左右分割。レール中心u=0、駅範囲はu=-20〜20。
+            addSplitBase(box, 0.10, '#8d939e');
+            // ホーム縁（u=-11）と黄色帯のレールとの距離は従来どおり。
+            // 枠を中心へ寄せた分、ホーム幅はu=-20〜-11へ狭める。
+            box('platform', 'base', -20, -11, 1, 79, 0.10, 0.30, '#b9bec7');
+            box('yellowBand', 'overlay', -13.2, -11.2, 2, 78, 0.30, 0.34, '#ffd21f');
+            // 左隅下の階段は地下鉄駅と同様に2ずつの3段。
+            // 地下鉄駅にある上から降りてくる階段は都会の駅にはない。
+            addLowerStairs(box, 'stairsToSubway');
+            // ホーム奥の薄い壁。階段部分は開ける。
+            box('backWall', 'base', -20, -18.8, 21, 78, 0.10, 0.78, '#a7adb8');
+            // 駅名看板（左隅、屋根下に吊る白い板）
+            box('stationSign', 'overlay', -19.2, -18.4, 4, 17, 0.58, 0.78, '#ffffff');
+            // 自販機は中央、券売機は横から見て右側（平面図では上側、v=61〜75）。
+            box('vending', 'base', -18.8, -16.8, 31, 43, 0.30, 0.74, '#d84343');
+            box('vending2', 'base', -18.8, -16.8, 43, 51, 0.30, 0.74, '#3d6fd8');
+            box('ticket', 'base', -18.8, -16.8, 61, 75, 0.30, 0.70, '#7fb069');
+            // 赤い屋根もホームに合わせて狭める（u=-20〜-10）。
+            s.push({ kind: 'shed', part: 'roof', layer: 'overlay',
+                     u0: -20, u1: -10, v0: 3, v1: 77,
+                     z0: 0.94, z1: 0.86, thickness: 0.05,
+                     color: '#d32f2f', edgeColor: 'rgba(110,20,20,0.85)' });
+            // 水色の両端フレーム（柱2本＋上梁）。上梁は列車の上を通る。
+            [0, 76].forEach(v0 => {
+                box('endFramePost', 'overlay', -20, -17.5, v0, v0 + 4, 0, 1.0, '#7fc4d8');
+                box('endFramePost', 'overlay', 17.5, 20, v0, v0 + 4, 0, 1.0, '#7fc4d8');
+                box('endFrameBeam', 'overlay', -20, 20, v0, v0 + 4, 0.92, 1.0, '#7fc4d8');
+            });
+            // 反対側の低い柵。中央の棒状スイッチ部分は開ける。
+            box('fence', 'base', 18, 20, 4, 34, 0.10, 0.42, '#9aa1ac');
+            box('fence', 'base', 18, 20, 46, 76, 0.10, 0.42, '#9aa1ac');
+            addStopRodSwitches(box);
+            // ストップ部材（レール中央の黄色）
+            box('stopMember', 'overlay', -2.2, 2.2, 18, 62, 0.02, 0.10, '#ffd21f');
+            return s;
+        }
+    },
+    subway: {
+        label: '地下鉄駅・地下の駅（仮 F26、クリーム色）',
+        note: 'レール中心・駅範囲u=-20〜20、灰色レール、基部はレールを避けて分割。クリーム色の箱、両側の軸方向棒状スイッチ、左端の上下階段、スイッチ前中心の券売機。色違い（青）は作らない。',
+        solids() {
+            const s = [];
+            const box = (part, layer, u0, u1, v0, v1, z0, z1, color, edge) =>
+                s.push({ kind: 'box', part, layer, u0, u1, v0, v1, z0, z1,
+                         color, edgeColor: edge || 'rgba(90,80,60,0.75)' });
+            const cream = '#f1e6cf';
+            addSplitBase(box, 0.10, '#8d939e');
+            box('platform', 'base', -20, -11, 1, 79, 0.10, 0.30, '#b9bec7');
+            box('yellowBand', 'overlay', -13.2, -11.2, 2, 78, 0.30, 0.34, '#ffd21f');
+            // ホーム側（左）の柱は両端の2本のみ（長方向幅5）。
+            [0, 75].forEach(v0 => {
+                box('platformPillar', 'overlay', -20, -17.5, v0, v0 + 5, 0.10, 0.92, cream);
+            });
+            // 反対側（右）の柱は地下レール仕様（長方向幅5・等間隔）に合わせる。
+            // ただし真ん中の一本（v=37.5〜42.5）はストップスイッチがあるので省略する。
+            PREVIEW_PILLAR_STARTS.filter(v0 => v0 !== 37.5).forEach(v0 => {
+                box('archPillar', 'overlay', 17.5, 20, v0, v0 + 5, 0.10, 0.92, cream);
+            });
+            // 天井（平らなクリーム色の板、1層以内）
+            box('ceiling', 'overlay', -20, 20, 0, 80, 0.92, 1.0, cream);
+            // ホーム側裏の階段。左隅下へ降りる階段は2ずつの3段、
+            // 上の階から降りる階段は隅から8の位置から始めて2ずつ7段。
+            addLowerStairs(box, 'stairsToLower');
+            for (let i = 0; i < 7; i++) {
+                const v0 = 8 + i * 2;
+                box('stairsFromUpper', 'base', -20, -17, v0, v0 + 2,
+                    0.30, 0.86 - i * 0.08, '#9aa1ac');
+            }
+            // 券売機は横幅を従来12の1.5倍=18に広げ、スイッチの前を中心（v=40）に置く。
+            box('ticket', 'base', -20, -17.2, 31, 49, 0.30, 0.74, '#7fb069');
+            box('sign', 'overlay', -16.2, -15.5, 54, 68, 0.58, 0.80, '#ffffff');
+            box('gate', 'base', -14.5, -11.5, 64, 68, 0.30, 0.62, '#4b5563');
+            addStopRodSwitches(box);
+            box('stopMember', 'overlay', -2.2, 2.2, 18, 62, 0.02, 0.10, '#ffd21f');
+            return s;
+        }
+    },
+    underground: {
+        label: '地下直線レール R-25（仮 F25）',
+        note: 'レール中心・駅範囲u=-20〜20、灰色レール、底部はレールを避けて分割。柱は長方向幅5で等間隔。ホーム・スイッチなしの共通枠の最小形。上部は地面の役割（本体未組み込み）。',
+        solids() {
+            const s = [];
+            const box = (part, layer, u0, u1, v0, v1, z0, z1, color, edge) =>
+                s.push({ kind: 'box', part, layer, u0, u1, v0, v1, z0, z1,
+                         color, edgeColor: edge || 'rgba(55,60,70,0.8)' });
+            addSplitBase(box, 0.08, '#7d838e');
+            // 柱はレール長方向の幅5、ピッチ12.5で等間隔。
+            PREVIEW_PILLAR_STARTS.forEach(v0 => {
+                box('archPillar', 'overlay', -20, -17.5, v0, v0 + 5, 0.08, 0.92, '#b6bcc6');
+                box('archPillar', 'overlay', 17.5, 20, v0, v0 + 5, 0.08, 0.92, '#b6bcc6');
+            });
+            box('ceiling', 'overlay', -20, 20, 0, 80, 0.92, 1.0, '#c3c9d2');
+            return s;
+        }
+    }
+};
+
+// 試作部品クラス（プレビュー内だけ。本体には登録しない）
+class PreviewStationRail extends ComplexRail {
+    constructor(kind, x, y, id, options = {}) {
+        super(x, y, id, {
+            ...options,
+            color: PREVIEW_RAIL_COLOR,
+            highlightColor: PREVIEW_RAIL_HIGHLIGHT
+        });
+        this.previewKind = kind;
+        this.railType = 'previewStation';
+        this.length = RAIL_LENGTH;
+        this.canToggleReverse = false;
+        this.canToggleType = false;
+        this._sync();
+    }
+    _buildComponents() {
+        this.components.length = 0;
+        const track = new StraightRail(this.x, this.y, this.id + '-track', RAIL_LENGTH, {
+            color: this.color, highlightColor: this.highlightColor, z: this.z
+        });
+        track.angle = this.angle;
+        track.z = this.z;
+        track.isTrack = true;
+        this.components.push(track);
+    }
+    getEndpoints() {
+        this._sync();
+        const eps = this.components[0].getEndpoints();
+        return [
+            { ...eps[0], id: this.id + '-1', type: 'concave', z: this.z },
+            { ...eps[1], id: this.id + '-2', type: 'convex', z: this.z }
+        ];
+    }
+    getScenerySolids() { return PREVIEW_PARTS[this.previewKind].solids(); }
+    _localToWorld(u, v) {
+        const a = this.angle * Math.PI / 180;
+        const cos = Math.cos(a), sin = Math.sin(a);
+        return { x: this.x + u * cos - v * sin, y: this.y + u * sin + v * cos };
+    }
+    getFootprint() {
+        const f = PREVIEW_FRAME;
+        return [this._localToWorld(f.u0, f.v0), this._localToWorld(f.u1, f.v0),
+                this._localToWorld(f.u1, f.v1), this._localToWorld(f.u0, f.v1)];
+    }
+    contains() { return false; }
+    // 平面図は情景立体から汎用描画する（base→レール→overlayの順は呼び出し側）
+    drawSceneryPlan(layer) {
+        const roofAlpha = document.getElementById('roofAlpha').checked;
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.rotate(this.angle * Math.PI / 180);
+        this.getScenerySolids()
+            .filter(sol => sol.layer === layer)
+            .sort((a, b) => a.z0 - b.z0)
+            .forEach(sol => {
+                ctx.save();
+                if (roofAlpha && (sol.part === 'roof' || sol.part === 'ceiling' ||
+                                  sol.part === 'endFrameBeam')) {
+                    ctx.globalAlpha = 0.38;
+                }
+                ctx.fillStyle = sol.color;
+                ctx.strokeStyle = sol.edgeColor || 'rgba(0,0,0,0.7)';
+                ctx.lineWidth = 0.8;
+                ctx.fillRect(sol.u0, sol.v0, sol.u1 - sol.u0, sol.v1 - sol.v0);
+                ctx.strokeRect(sol.u0, sol.v0, sol.u1 - sol.u0, sol.v1 - sol.v0);
+                ctx.restore();
+            });
+        ctx.restore();
+    }
+    draw(skipScenery = false) {
+        this._sync();
+        if (!skipScenery) this.drawSceneryPlan('base');
+        this.drawParts(this.components);
+        if (!skipScenery) this.drawSceneryPlan('overlay');
+    }
+    toShortcut() { return ''; }
+    getRailType() { return 'previewStation'; }
+    getRailOptions() { return {}; }
+    toggleType() {}
+    toggleReverse() {}
+}
+
+// ---------- 表示状態 ----------
+const CTRL_H = 44;
+let viewMode = 'plan'; // 'plan' | 'iso'
+scale = 4.2;
+
+function resizeCanvas() {
+    canvas.width = window.innerWidth;
+    canvas.height = Math.max(200, window.innerHeight - CTRL_H);
+    canvas.style.marginTop = CTRL_H + 'px';
+    canvW = canvas.width;
+    canvH = canvas.height;
+    canvasOffsetX = canvW / 2;
+    canvasOffsetY = canvH / 2;
+}
+
+function buildRail() {
+    const kind = document.getElementById('partType').value;
+    const ang = parseInt(document.getElementById('angle').value, 10);
+    let rail, centerLocal;
+    if (kind === 'j28') {
+        rail = new StationJ28Rail(0, 0, 'preview');
+        centerLocal = { u: -8, v: 40 };
+    } else {
+        rail = new PreviewStationRail(kind, 0, 0, 'preview');
+        centerLocal = { u: (PREVIEW_FRAME.u0 + PREVIEW_FRAME.u1) / 2, v: 40 };
+    }
+    rail.angle = ang;
+    // 部品中心が原点（画面中央）に来るよう原点をずらす
+    const a = ang * Math.PI / 180;
+    const cos = Math.cos(a), sin = Math.sin(a);
+    rail.x = -(centerLocal.u * cos - centerLocal.v * sin);
+    rail.y = -(centerLocal.u * sin + centerLocal.v * cos);
+    rail._dirty = true;
+    rail._sync();
+    return rail;
+}
+
+function applyTransform() {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.translate(0, canvH);
+    ctx.translate(canvasOffsetX, -canvasOffsetY);
+    ctx.scale(scale, -scale);
+}
+
+function projectedToScreen(p) {
+    return { x: p.x * scale + canvasOffsetX, y: canvH - (p.y * scale + canvasOffsetY) };
+}
+
+function drawGrid(rail) {
+    ctx.save();
+    if (viewMode === 'plan') {
+        for (let g = -120; g <= 120; g += 10) {
+            const major = g % 40 === 0;
+            ctx.strokeStyle = major ? 'rgba(255,255,255,0.20)' : 'rgba(255,255,255,0.07)';
+            ctx.lineWidth = (major ? 1 : 0.6) / scale;
+            ctx.beginPath(); ctx.moveTo(g, -120); ctx.lineTo(g, 120); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(-120, g); ctx.lineTo(120, g); ctx.stroke();
+        }
+    } else {
+        ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+        ctx.lineWidth = 1 / scale;
+        for (let g = -120; g <= 120; g += 20) {
+            let p1 = projectPoint(g, -120, 0), p2 = projectPoint(g, 120, 0);
+            ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
+            p1 = projectPoint(-120, g, 0); p2 = projectPoint(120, g, 0);
+            ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
+        }
+    }
+    ctx.restore();
+}
+
+function drawFrame(rail) {
+    if (document.getElementById('partType').value === 'j28') return;
+    const f = PREVIEW_FRAME;
+    const corners = [[f.u0, f.v0], [f.u1, f.v0], [f.u1, f.v1], [f.u0, f.v1]];
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,213,79,0.95)';
+    ctx.lineWidth = 1.6 / scale;
+    ctx.setLineDash([6 / scale, 4 / scale]);
+    // 底面枠と天面枠、隅の縦線（高さ1層）
+    [0, f.topZ].forEach(z => {
+        ctx.beginPath();
+        corners.forEach(([u, v], i) => {
+            const w = rail._localToWorld(u, v);
+            const p = viewMode === 'iso' ? projectPoint(w.x, w.y, z) : w;
+            if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+        });
+        ctx.closePath(); ctx.stroke();
+    });
+    if (viewMode === 'iso') {
+        corners.forEach(([u, v]) => {
+            const w = rail._localToWorld(u, v);
+            const p0 = projectPoint(w.x, w.y, 0);
+            const p1 = projectPoint(w.x, w.y, f.topZ);
+            ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
+        });
+    }
+    ctx.restore();
+}
+
+function drawEndpointMarkers(rail) {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    rail.getEndpointsZ().forEach((ep, i) => {
+        const p = viewMode === 'iso' ? projectPoint(ep.x, ep.y, ep.z) : ep;
+        const sc = projectedToScreen(p);
+        ctx.beginPath();
+        ctx.arc(sc.x, sc.y, 6, 0, Math.PI * 2);
+        ctx.fillStyle = ep.type === 'concave' ? 'rgba(255,80,80,0.92)' : 'rgba(80,220,80,0.92)';
+        ctx.strokeStyle = 'white';
+        ctx.lineWidth = 1.2;
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = 'white';
+        ctx.font = '11px sans-serif';
+        ctx.fillText((i + 1) + (ep.type === 'concave' ? ' 凹' : ' 凸'), sc.x + 8, sc.y - 4);
+    });
+    ctx.restore();
+}
+
+function redraw() {
+    projection3D = (viewMode === 'iso');
+    const showGrid = document.getElementById('showGrid').checked;
+    const showFrame = document.getElementById('showFrame').checked;
+    const showE = document.getElementById('showEndpoints').checked;
+    const showScenery = document.getElementById('showScenery').checked;
+    const showRails = document.getElementById('showRails').checked;
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#20242a';
+    ctx.fillRect(0, 0, canvW, canvH);
+    applyTransform();
+
+    const rail = buildRail();
+    if (showGrid) drawGrid(rail);
+
+    if (viewMode === 'plan') {
+        if (showScenery) rail.drawSceneryPlan('base');
+        if (showRails) rail.drawParts(rail.components);
+        if (showScenery) rail.drawSceneryPlan('overlay');
+        if (showRails && useDetailedEndpoints) drawRailEndpoints(rail);
+    } else {
+        // 本体と同じ局所深度ソートでレール区間と情景面を混ぜて描く
+        const items = buildIsoDrawItems([rail]);
+        items.forEach(item => {
+            if (item.kind === 'sceneryFace') {
+                if (showScenery) drawSceneryFace(item.face);
+                return;
+            }
+            if (!showRails) return;
+            ctx.save();
+            ctx.globalAlpha = item.alpha;
+            if (item.kind === 'railPiece') drawRailIsoPiece(item.rail, item.pts);
+            else if (item.kind === 'structurePiece') drawRailIsoPiece(item.rail, item.pts, true);
+            else if (item.kind === 'joint') drawIsoJoint(item.rail, item.ep);
+            ctx.restore();
+        });
+    }
+    if (showFrame) drawFrame(rail);
+    if (showE) drawEndpointMarkers(rail);
+
+    const kind = document.getElementById('partType').value;
+    const label = kind === 'j28' ? '街の駅 J-28（F28、実装済み・参考）' : PREVIEW_PARTS[kind].label;
+    const note = kind === 'j28'
+        ? '既存実装。共通枠の試作と見比べるための参考表示。'
+        : PREVIEW_PARTS[kind].note;
+    document.getElementById('info').textContent =
+        label + ' / ' + (viewMode === 'iso' ? '立体' : '平面') +
+        ' / 部品角度 ' + document.getElementById('angle').value + '°' +
+        ' / 倍率 ' + scale.toFixed(2) +
+        ' — ' + note +
+        ' 操作: ドラッグでパン、ホイール/ピンチでズーム、⟲⟳で立体回転（45°刻み）。' +
+        ' 本体への組み込み（パレット・保存・カウント）は未実施の試作。';
+}
+
+// ---------- イベント ----------
+function setView(mode) {
+    viewMode = mode;
+    document.getElementById('viewPlan').classList.toggle('active', mode === 'plan');
+    document.getElementById('viewIso').classList.toggle('active', mode === 'iso');
+    if (mode === 'iso') isoRotationStep = ISO_INITIAL_STEP;
+    redraw();
+}
+document.getElementById('viewPlan').addEventListener('click', () => setView('plan'));
+document.getElementById('viewIso').addEventListener('click', () => setView('iso'));
+document.getElementById('rotLeft').addEventListener('click', () => {
+    if (viewMode !== 'iso') setView('iso');
+    isoRotationStep = ((isoRotationStep + 1) % 8 + 8) % 8;
+    redraw();
+});
+document.getElementById('rotRight').addEventListener('click', () => {
+    if (viewMode !== 'iso') setView('iso');
+    isoRotationStep = ((isoRotationStep - 1) % 8 + 8) % 8;
+    redraw();
+});
+document.getElementById('angle').addEventListener('input', e => {
+    document.getElementById('angleVal').textContent = e.target.value;
+    redraw();
+});
+['partType', 'showGrid', 'showFrame', 'showEndpoints', 'showScenery', 'showRails', 'roofAlpha']
+    .forEach(id => document.getElementById(id).addEventListener('change', redraw));
+document.getElementById('btnZoomIn').addEventListener('click', () => { scale *= 1.2; redraw(); });
+document.getElementById('btnZoomOut').addEventListener('click', () => { scale /= 1.2; redraw(); });
+document.getElementById('btnReset').addEventListener('click', () => {
+    scale = 4.2;
+    canvasOffsetX = canvW / 2;
+    canvasOffsetY = canvH / 2;
+    redraw();
+});
+
+let panning = false, panX = 0, panY = 0;
+canvas.addEventListener('mousedown', e => { panning = true; panX = e.clientX; panY = e.clientY; });
+window.addEventListener('mousemove', e => {
+    if (!panning) return;
+    canvasOffsetX += e.clientX - panX;
+    canvasOffsetY -= e.clientY - panY;
+    panX = e.clientX; panY = e.clientY;
+    redraw();
+});
+window.addEventListener('mouseup', () => { panning = false; });
+canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    const f = e.deltaY < 0 ? 1.1 : 0.9;
+    scale = Math.min(20, Math.max(0.4, scale * f));
+    redraw();
+}, { passive: false });
+
+let lastTouch = null, lastDist = null;
+canvas.addEventListener('touchstart', e => {
+    if (e.touches.length === 1) lastTouch = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    if (e.touches.length === 2) {
+        lastDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX,
+                              e.touches[0].clientY - e.touches[1].clientY);
+    }
+}, { passive: true });
+canvas.addEventListener('touchmove', e => {
+    e.preventDefault();
+    if (e.touches.length === 1 && lastTouch) {
+        canvasOffsetX += e.touches[0].clientX - lastTouch.x;
+        canvasOffsetY -= e.touches[0].clientY - lastTouch.y;
+        lastTouch = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        redraw();
+    } else if (e.touches.length === 2 && lastDist) {
+        const dist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX,
+                                e.touches[0].clientY - e.touches[1].clientY);
+        scale = Math.min(20, Math.max(0.4, scale * dist / lastDist));
+        lastDist = dist;
+        redraw();
+    }
+}, { passive: false });
+canvas.addEventListener('touchend', () => { lastTouch = null; lastDist = null; });
+
+window.addEventListener('resize', () => { resizeCanvas(); redraw(); });
+resizeCanvas();
+redraw();
+</script>
+</body>
+</html>
