@@ -193,7 +193,7 @@ function historyRestoreData(data) {
 // 保存データ由来のidと将来の採番が衝突しないようカウンタを進める
 function historyBumpRailIdCounter() {
     if (typeof nextRailIdSerial === 'undefined') return;
-    const prefixes = ['DTCR', 'DTT', 'DLC', 'JVV', 'JCC', 'R13', 'R22',
+    const prefixes = ['F04D_', 'F28_', 'F04_', 'FA_', 'DTCR', 'DTT', 'DLC', 'JVV', 'JCC', 'R13', 'R22',
         'R15', 'R17', 'R30', 'OC', 'Sl', 'CP', 'UT', 'DT', 'DC', 'QV',
         'QC', 'S', 'R', 'L', 'H', 'D', 'C', 'T', 'F', 'Q', 'J'];
     for (const rail of rails) {

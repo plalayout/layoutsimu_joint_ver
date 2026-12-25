@@ -17,6 +17,19 @@ const railShortcuts = {
     'L': { type: 'curve', options: { direction: 'left' } },
     'H': { type: 'halfStraight' },
     
+    // 情景部品（F系列: F＋商品番号。踏切・トンネル・鉄橋も同規則）
+    'F28': { type: 'stationJ28', options: {} },
+    // 自動のりかえ駅は商品番号が確認できないためFA（A=Automatic）
+    'FA': { type: 'stationAutoTransfer', options: {} },
+    // J-04鉄橋。単線は終端付きF04.で符号化する（F04+DS等を
+    // F04D+Sと誤読しないため、2026-12-25緊急修正）。
+    // 旧文字列互換のため終端なしF04も単線鉄橋として読む。
+    // ただし旧方式で作られたF04DS（単線鉄橋+複線直線）は
+    // 文字列だけでは区別できず、複線鉄橋+直線として読まれる。
+    'F04.': { type: 'bridgeJ04Single', options: { doubleTrack: false } },
+    'F04': { type: 'bridgeJ04Single', options: { doubleTrack: false } },
+    'F04D': { type: 'bridgeJ04Double', options: { doubleTrack: true } },
+
     // フラグ / 凹凹アダプター
     'N':  { type: 'flag',          options: { breakGroup: false } },
     'Nb': { type: 'flag',          options: { breakGroup: true  } },
