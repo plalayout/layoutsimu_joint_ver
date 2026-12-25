@@ -29,6 +29,26 @@
     font-size: 12px; color: #cfd6e4; background: rgba(0,0,0,0.55);
     padding: 5px 9px; border-radius: 4px; pointer-events: none; line-height: 1.5;
   }
+  #inspector {
+    position: fixed; top: 52px; right: 6px; z-index: 11; width: 300px;
+    max-width: calc(100vw - 12px); max-height: calc(100vh - 120px); overflow: auto;
+    background: rgba(32,36,42,0.96); border: 1px solid #6a7282; border-radius: 6px;
+    padding: 8px 10px; font-size: 12px; line-height: 1.55;
+  }
+  #inspector h2 { font-size: 13px; margin-bottom: 4px; }
+  #inspector .src { color: #ffd54f; word-break: break-all; }
+  #inspector .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin: 6px 0; }
+  #inspector label { display: flex; flex-direction: column; gap: 2px; }
+  #inspector input, #inspector textarea {
+    width: 100%; background: #171a1f; color: #eee; border: 1px solid #6a7282;
+    border-radius: 3px; padding: 3px 5px; font-size: 12px;
+  }
+  #inspector textarea { height: 58px; font-family: monospace; resize: vertical; }
+  #inspector button {
+    font-size: 12px; padding: 3px 8px; background: #454c59; color: #eee;
+    border: 1px solid #6a7282; border-radius: 4px; cursor: pointer; margin-right: 5px;
+  }
+  #inspector .note { color: #aeb8c8; }
 </style>
 </head>
 <body>
@@ -65,6 +85,10 @@
 
 <canvas id="canvas" width="1600" height="1000"></canvas>
 <div id="info">-</div>
+<div id="inspector">
+  <h2>部品ソース</h2>
+  <div id="inspBody">部品をクリック／タップすると、定義箇所と数値を表示します。同じ場所を続けて押すと重なった部品を順に切り替えます。</div>
+</div>
 
 <!-- 現行モジュールをそのまま読み込む（本体 index.html と同じ順序のうち描画に必要な分）。
      本体への組み込みはまだ行わず、このページ内だけの試作として表示する。 -->
@@ -94,6 +118,24 @@ const PREVIEW_RAIL_COLOR = '#8a919c';
 const PREVIEW_RAIL_HIGHLIGHT = '#c7ccd4';
 // 地下レールの柱はレール長方向の幅5、ピッチ12.5で等間隔（両端は枠端に一致）。
 const PREVIEW_PILLAR_STARTS = [0, 12.5, 25, 37.5, 50, 62.5, 75];
+
+// box()呼び出し元の行番号をErrorスタックから拾い、部品を触ったときに
+// ソースの場所（preview.html内の行）を示せるようにする。
+function captureSourceLine(frameIndex = 2) {
+    try {
+        const stack = new Error().stack || '';
+        const lines = [...stack.matchAll(/preview\.html:(\d+):(\d+)/g)]
+            .map(m => parseInt(m[1], 10));
+        // [captureSourceLine, box, box()呼び出し元, ...] の3番目が定義行。
+        return lines.length > frameIndex ? lines[frameIndex] : (lines[lines.length - 1] || null);
+    } catch (e) { return null; }
+}
+function makePreviewBox(s, edgeDefault) {
+    return (part, layer, u0, u1, v0, v1, z0, z1, color, edge) =>
+        s.push({ kind: 'box', part, layer, u0, u1, v0, v1, z0, z1,
+                 color, edgeColor: edge || edgeDefault,
+                 srcLine: captureSourceLine() });
+}
 
 // 底部はレール部分（幅14、u=-7〜7）を避けて左右に分割し、
 // レール構造が底部に重なって見えなくならないようにする。
@@ -128,9 +170,7 @@ const PREVIEW_PARTS = {
         note: 'レール中心・駅範囲u=-20〜20、灰色レール、底部はレールを避けて分割。狭いホーム/屋根、両側の軸方向棒状スイッチ、左隅下の3段階段・駅名看板・自販機・券売機。写真比率の仮置き。',
         solids() {
             const s = [];
-            const box = (part, layer, u0, u1, v0, v1, z0, z1, color, edge) =>
-                s.push({ kind: 'box', part, layer, u0, u1, v0, v1, z0, z1,
-                         color, edgeColor: edge || 'rgba(40,45,55,0.75)' });
+            const box = makePreviewBox(s, 'rgba(40,45,55,0.75)');
             // 土台はレール部分を避けて左右分割。レール中心u=0、駅範囲はu=-20〜20。
             addSplitBase(box, 0.10, '#8d939e');
             // ホーム縁（u=-11）と黄色帯のレールとの距離は従来どおり。
@@ -152,7 +192,8 @@ const PREVIEW_PARTS = {
             s.push({ kind: 'shed', part: 'roof', layer: 'overlay',
                      u0: -20, u1: -10, v0: 3, v1: 77,
                      z0: 0.94, z1: 0.86, thickness: 0.05,
-                     color: '#d32f2f', edgeColor: 'rgba(110,20,20,0.85)' });
+                     color: '#d32f2f', edgeColor: 'rgba(110,20,20,0.85)',
+                     srcLine: captureSourceLine(1) });
             // 水色の両端フレーム（柱2本＋上梁）。上梁は列車の上を通る。
             [0, 76].forEach(v0 => {
                 box('endFramePost', 'overlay', -20, -17.5, v0, v0 + 4, 0, 1.0, '#7fc4d8');
@@ -173,9 +214,7 @@ const PREVIEW_PARTS = {
         note: 'レール中心・駅範囲u=-20〜20、灰色レール、基部はレールを避けて分割。クリーム色の箱、両側の軸方向棒状スイッチ、左端の上下階段、スイッチ前中心の券売機。色違い（青）は作らない。',
         solids() {
             const s = [];
-            const box = (part, layer, u0, u1, v0, v1, z0, z1, color, edge) =>
-                s.push({ kind: 'box', part, layer, u0, u1, v0, v1, z0, z1,
-                         color, edgeColor: edge || 'rgba(90,80,60,0.75)' });
+            const box = makePreviewBox(s, 'rgba(90,80,60,0.75)');
             const cream = '#f1e6cf';
             addSplitBase(box, 0.10, '#8d939e');
             box('platform', 'base', -20, -11, 1, 79, 0.10, 0.30, '#b9bec7');
@@ -213,9 +252,7 @@ const PREVIEW_PARTS = {
         note: 'レール中心・駅範囲u=-20〜20、灰色レール、底部はレールを避けて分割。柱は長方向幅5で等間隔。ホーム・スイッチなしの共通枠の最小形。上部は地面の役割（本体未組み込み）。',
         solids() {
             const s = [];
-            const box = (part, layer, u0, u1, v0, v1, z0, z1, color, edge) =>
-                s.push({ kind: 'box', part, layer, u0, u1, v0, v1, z0, z1,
-                         color, edgeColor: edge || 'rgba(55,60,70,0.8)' });
+            const box = makePreviewBox(s, 'rgba(55,60,70,0.8)');
             addSplitBase(box, 0.08, '#7d838e');
             // 柱はレール長方向の幅5、ピッチ12.5で等間隔。
             PREVIEW_PILLAR_STARTS.forEach(v0 => {
@@ -344,7 +381,7 @@ function buildRail() {
     rail.y = -(centerLocal.u * sin + centerLocal.v * cos);
     rail._dirty = true;
     rail._sync();
-    return rail;
+    return wrapRailSolids(rail, kind);
 }
 
 function applyTransform() {
@@ -429,6 +466,245 @@ function drawEndpointMarkers(rail) {
     ctx.restore();
 }
 
+// ---------- 部品選択・ソース表示・数値編集 ----------
+// 編集はプレビュー内の仮変更（overrides）で、ソースファイル自体は書き換えない。
+// 変更後のbox()文字列をコピーして、指示やソース反映に使えるようにする。
+const solidOverrides = {}; // "kind:index" -> {u0,u1,v0,v1,z0,z1,color}
+let selectedSolid = null;  // {kind, index}
+let lastClickCycle = null; // {x,y,kind,view,keys:[],pos}
+
+function currentKind() { return document.getElementById('partType').value; }
+
+function applySolidOverrides(kind, solids) {
+    return solids.map((sol, index) => {
+        const ov = solidOverrides[kind + ':' + index];
+        return { ...sol, ...(ov || {}), _previewIndex: index, _previewKind: kind };
+    });
+}
+
+function wrapRailSolids(rail, kind) {
+    const orig = rail.getScenerySolids.bind(rail);
+    rail.getScenerySolids = () => applySolidOverrides(kind, orig());
+    return rail;
+}
+
+function fmtNum(n) {
+    if (typeof n !== 'number' || !isFinite(n)) return String(n);
+    return String(Math.round(n * 1000) / 1000);
+}
+
+function solidCodeString(sol) {
+    if (sol.kind === 'shed') {
+        return "s.push({ kind: 'shed', part: '" + sol.part + "', layer: '" + sol.layer +
+            "', u0: " + fmtNum(sol.u0) + ", u1: " + fmtNum(sol.u1) +
+            ", v0: " + fmtNum(sol.v0) + ", v1: " + fmtNum(sol.v1) +
+            ", z0: " + fmtNum(sol.z0) + ", z1: " + fmtNum(sol.z1) +
+            ", thickness: " + fmtNum(sol.thickness || 0.05) +
+            ", color: '" + sol.color + "' });";
+    }
+    return "box('" + sol.part + "', '" + sol.layer + "', " +
+        fmtNum(sol.u0) + ", " + fmtNum(sol.u1) + ", " +
+        fmtNum(sol.v0) + ", " + fmtNum(sol.v1) + ", " +
+        fmtNum(sol.z0) + ", " + fmtNum(sol.z1) + ", '" + sol.color + "');";
+}
+
+function solidSourceText(kind, sol) {
+    if (kind === 'j28') {
+        return 'rails/special.js の StationJ28Rail.getScenerySolids()' +
+            '（寸法は STATION_J28_DIMS）';
+    }
+    const line = sol.srcLine ? 'preview.html:' + sol.srcLine : 'preview.html（行番号不明）';
+    return line + ' / PREVIEW_PARTS.' + kind + '.solids() 内の box() 呼び出し' +
+        '（共通ヘルパー経由の部品はヘルパー内の定義行）';
+}
+
+function escapeHtml(t) {
+    return String(t).replace(/[&<>"']/g, c =>
+        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function renderInspector(sol) {
+    const body = document.getElementById('inspBody');
+    if (!sol) {
+        body.innerHTML = '部品をクリック／タップすると、定義箇所と数値を表示します。' +
+            '同じ場所を続けて押すと重なった部品を順に切り替えます。';
+        return;
+    }
+    const kind = sol._previewKind;
+    const fields = ['u0', 'u1', 'v0', 'v1', 'z0', 'z1'];
+    body.innerHTML =
+        '<div><b>' + escapeHtml(sol.part) + '</b>（' + escapeHtml(sol.kind) +
+        ' / layer: ' + escapeHtml(sol.layer) + ' / #' + sol._previewIndex + '）</div>' +
+        '<div class="src">' + escapeHtml(solidSourceText(kind, sol)) + '</div>' +
+        '<div class="grid">' + fields.map(f =>
+            '<label>' + f + '<input type="number" step="0.1" data-field="' + f +
+            '" value="' + fmtNum(sol[f]) + '"></label>').join('') +
+        '<label>color<input type="text" data-field="color" value="' +
+        escapeHtml(sol.color) + '"></label></div>' +
+        '<textarea id="inspCode" readonly>' + escapeHtml(solidCodeString(sol)) + '</textarea>' +
+        '<div><button id="inspCopy">box()文字列をコピー</button>' +
+        '<button id="inspReset">この部品を元に戻す</button></div>' +
+        '<div class="note">数値変更はプレビュー内の仮変更で即描画に反映されます' +
+        '（ソースファイルは書き換わりません）。ループ生成部品は触った1個だけが変わります。</div>';
+    body.querySelectorAll('input[data-field]').forEach(input => {
+        input.addEventListener('input', () => {
+            const field = input.dataset.field;
+            const key = kind + ':' + sol._previewIndex;
+            const ov = { ...(solidOverrides[key] || {}) };
+            if (field === 'color') {
+                ov.color = input.value;
+            } else {
+                const val = parseFloat(input.value);
+                if (!isFinite(val)) return;
+                ov[field] = val;
+            }
+            solidOverrides[key] = ov;
+            const updated = { ...sol, ...ov };
+            document.getElementById('inspCode').value = solidCodeString(updated);
+            redraw();
+        });
+    });
+    document.getElementById('inspCopy').addEventListener('click', async () => {
+        const ta = document.getElementById('inspCode');
+        try {
+            await navigator.clipboard.writeText(ta.value);
+        } catch (e) {
+            ta.select();
+            document.execCommand('copy');
+        }
+    });
+    document.getElementById('inspReset').addEventListener('click', () => {
+        delete solidOverrides[kind + ':' + sol._previewIndex];
+        const rail = buildRail();
+        const fresh = rail.getScenerySolids()[sol._previewIndex];
+        renderInspector(fresh);
+        redraw();
+    });
+}
+
+function selectSolid(sol) {
+    selectedSolid = sol ? { kind: sol._previewKind, index: sol._previewIndex } : null;
+    renderInspector(sol || null);
+    redraw();
+}
+
+function screenToProjected(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const sx = clientX - rect.left, sy = clientY - rect.top;
+    return {
+        x: (sx - canvasOffsetX) / scale,
+        y: ((canvH - sy) - canvasOffsetY) / scale
+    };
+}
+
+function pointInPolygon(pt, poly) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const xi = poly[i].x, yi = poly[i].y, xj = poly[j].x, yj = poly[j].y;
+        if (((yi > pt.y) !== (yj > pt.y)) &&
+            (pt.x < (xj - xi) * (pt.y - yi) / (yj - yi) + xi)) inside = !inside;
+    }
+    return inside;
+}
+
+// クリック位置にある情景立体を最前面順に返す。
+// 平面: u,v包含を layer（overlay優先）・z0・定義順で判定。
+// 立体: 部品ごとに生成した描画面のポリゴン判定を深度順（手前優先）で行う。
+// レール本体そのものは選択対象外（情景部品のみ）。
+function hitTestSolids(clientX, clientY) {
+    const rail = buildRail();
+    const solids = rail.getScenerySolids();
+    if (viewMode === 'plan') {
+        const w = screenToProjected(clientX, clientY);
+        const a = rail.angle * Math.PI / 180;
+        const cos = Math.cos(a), sin = Math.sin(a);
+        const dx = w.x - rail.x, dy = w.y - rail.y;
+        const u = cos * dx + sin * dy, v = -sin * dx + cos * dy;
+        return solids
+            .filter(sol => u >= Math.min(sol.u0, sol.u1) && u <= Math.max(sol.u0, sol.u1) &&
+                           v >= Math.min(sol.v0, sol.v1) && v <= Math.max(sol.v0, sol.v1))
+            .sort((p, q) =>
+                ((q.layer === 'overlay') - (p.layer === 'overlay')) ||
+                (q.z0 - p.z0) || (q._previewIndex - p._previewIndex));
+    }
+    const pt = screenToProjected(clientX, clientY);
+    const faces = [];
+    solids.forEach(sol => {
+        const fake = {
+            x: rail.x, y: rail.y, angle: rail.angle, z: rail.z || 0,
+            sceneryLocalOffset: rail.sceneryLocalOffset,
+            getScenerySolids: () => [sol]
+        };
+        sceneryFaceItems(fake, 1.0).forEach(item => {
+            if (pointInPolygon(pt, item.face.points)) {
+                faces.push({ sol, depth: item.depth, rank: item.rank });
+            }
+        });
+    });
+    faces.sort((p, q) => (q.depth - p.depth) || (q.rank - p.rank));
+    const seen = new Set(), result = [];
+    faces.forEach(f => {
+        if (!seen.has(f.sol._previewIndex)) {
+            seen.add(f.sol._previewIndex);
+            result.push(f.sol);
+        }
+    });
+    return result;
+}
+
+function handlePick(clientX, clientY) {
+    const hits = hitTestSolids(clientX, clientY);
+    if (hits.length === 0) {
+        lastClickCycle = null;
+        selectSolid(null);
+        return;
+    }
+    const keys = hits.map(h => h._previewKind + ':' + h._previewIndex);
+    let pos = 0;
+    if (lastClickCycle &&
+        Math.hypot(clientX - lastClickCycle.x, clientY - lastClickCycle.y) < 6 &&
+        lastClickCycle.view === viewMode &&
+        lastClickCycle.keys.join(',') === keys.join(',')) {
+        pos = (lastClickCycle.pos + 1) % hits.length;
+    }
+    lastClickCycle = { x: clientX, y: clientY, view: viewMode, keys, pos };
+    selectSolid(hits[pos]);
+}
+
+function drawSelectionHighlight(rail) {
+    if (!selectedSolid || selectedSolid.kind !== currentKind()) return;
+    const sol = rail.getScenerySolids()[selectedSolid.index];
+    if (!sol) return;
+    ctx.save();
+    ctx.strokeStyle = '#ff2fb3';
+    ctx.fillStyle = 'rgba(255,47,179,0.18)';
+    if (viewMode === 'plan') {
+        ctx.translate(rail.x, rail.y);
+        ctx.rotate(rail.angle * Math.PI / 180);
+        ctx.lineWidth = 2.2 / scale;
+        ctx.fillRect(sol.u0, sol.v0, sol.u1 - sol.u0, sol.v1 - sol.v0);
+        ctx.strokeRect(sol.u0, sol.v0, sol.u1 - sol.u0, sol.v1 - sol.v0);
+    } else {
+        const fake = {
+            x: rail.x, y: rail.y, angle: rail.angle, z: rail.z || 0,
+            sceneryLocalOffset: rail.sceneryLocalOffset,
+            getScenerySolids: () => [sol]
+        };
+        ctx.lineWidth = 2.2 / scale;
+        sceneryFaceItems(fake, 1.0).forEach(item => {
+            ctx.beginPath();
+            item.face.points.forEach((p, i) => {
+                if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+            });
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+        });
+    }
+    ctx.restore();
+}
+
+
 function redraw() {
     projection3D = (viewMode === 'iso');
     const showGrid = document.getElementById('showGrid').checked;
@@ -467,6 +743,7 @@ function redraw() {
             ctx.restore();
         });
     }
+    drawSelectionHighlight(rail);
     if (showFrame) drawFrame(rail);
     if (showE) drawEndpointMarkers(rail);
 
@@ -480,7 +757,7 @@ function redraw() {
         ' / 部品角度 ' + document.getElementById('angle').value + '°' +
         ' / 倍率 ' + scale.toFixed(2) +
         ' — ' + note +
-        ' 操作: ドラッグでパン、ホイール/ピンチでズーム、⟲⟳で立体回転（45°刻み）。' +
+        ' 操作: 部品クリックでソース表示・数値編集、同じ場所を続けて押すと重なりを切替。ドラッグでパン、ホイール/ピンチでズーム、⟲⟳で立体回転（45°刻み）。' +
         ' 本体への組み込み（パレット・保存・カウント）は未実施の試作。';
 }
 
@@ -508,8 +785,14 @@ document.getElementById('angle').addEventListener('input', e => {
     document.getElementById('angleVal').textContent = e.target.value;
     redraw();
 });
-['partType', 'showGrid', 'showFrame', 'showEndpoints', 'showScenery', 'showRails', 'roofAlpha']
+['showGrid', 'showFrame', 'showEndpoints', 'showScenery', 'showRails', 'roofAlpha']
     .forEach(id => document.getElementById(id).addEventListener('change', redraw));
+document.getElementById('partType').addEventListener('change', () => {
+    selectedSolid = null;
+    lastClickCycle = null;
+    renderInspector(null);
+    redraw();
+});
 document.getElementById('btnZoomIn').addEventListener('click', () => { scale *= 1.2; redraw(); });
 document.getElementById('btnZoomOut').addEventListener('click', () => { scale /= 1.2; redraw(); });
 document.getElementById('btnReset').addEventListener('click', () => {
@@ -519,8 +802,11 @@ document.getElementById('btnReset').addEventListener('click', () => {
     redraw();
 });
 
-let panning = false, panX = 0, panY = 0;
-canvas.addEventListener('mousedown', e => { panning = true; panX = e.clientX; panY = e.clientY; });
+let panning = false, panX = 0, panY = 0, downX = 0, downY = 0, downTime = 0;
+canvas.addEventListener('mousedown', e => {
+    panning = true; panX = e.clientX; panY = e.clientY;
+    downX = e.clientX; downY = e.clientY; downTime = Date.now();
+});
 window.addEventListener('mousemove', e => {
     if (!panning) return;
     canvasOffsetX += e.clientX - panX;
@@ -528,7 +814,13 @@ window.addEventListener('mousemove', e => {
     panX = e.clientX; panY = e.clientY;
     redraw();
 });
-window.addEventListener('mouseup', () => { panning = false; });
+window.addEventListener('mouseup', e => {
+    if (panning && Math.hypot(e.clientX - downX, e.clientY - downY) < 5 &&
+        Date.now() - downTime < 600 && e.target === canvas) {
+        handlePick(e.clientX, e.clientY);
+    }
+    panning = false;
+});
 canvas.addEventListener('wheel', e => {
     e.preventDefault();
     const f = e.deltaY < 0 ? 1.1 : 0.9;
@@ -536,9 +828,12 @@ canvas.addEventListener('wheel', e => {
     redraw();
 }, { passive: false });
 
-let lastTouch = null, lastDist = null;
+let lastTouch = null, lastDist = null, touchDown = null;
 canvas.addEventListener('touchstart', e => {
-    if (e.touches.length === 1) lastTouch = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    if (e.touches.length === 1) {
+        lastTouch = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        touchDown = { x: lastTouch.x, y: lastTouch.y, time: Date.now() };
+    }
     if (e.touches.length === 2) {
         lastDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX,
                               e.touches[0].clientY - e.touches[1].clientY);
@@ -559,7 +854,16 @@ canvas.addEventListener('touchmove', e => {
         redraw();
     }
 }, { passive: false });
-canvas.addEventListener('touchend', () => { lastTouch = null; lastDist = null; });
+canvas.addEventListener('touchend', e => {
+    if (touchDown && e.changedTouches.length === 1) {
+        const t = e.changedTouches[0];
+        if (Math.hypot(t.clientX - touchDown.x, t.clientY - touchDown.y) < 10 &&
+            Date.now() - touchDown.time < 600) {
+            handlePick(t.clientX, t.clientY);
+        }
+    }
+    lastTouch = null; lastDist = null; touchDown = null;
+});
 
 window.addEventListener('resize', () => { resizeCanvas(); redraw(); });
 resizeCanvas();

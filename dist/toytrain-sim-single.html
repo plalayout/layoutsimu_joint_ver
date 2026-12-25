@@ -6019,7 +6019,7 @@ class AutoTransferStationRail extends ComplexRail {
 }
 
 // ============================================================
-// IronBridgeJ04Rail — J-04 ニュー大鉄橋（保存記号 F04 / F04D）
+// IronBridgeJ04Rail — J-04 ニュー大鉄橋（保存記号 F04. / F04D）
 // ============================================================
 // レールと一体化して設置する情景部品（2026-12-23plalayout決定）。
 // 長さは直線レール2本分（160単位）。単線は中心線1本・端点2つ、
@@ -6425,7 +6425,9 @@ class IronBridgeJ04Rail extends ComplexRail {
         if (!skipScenery) this.drawSceneryPlan('overlay');
     }
 
-    toShortcut() { return this.doubleTrack ? 'F04D' : 'F04'; }
+    // 単線は終端付きF04.で出す。終端なしF04の次に複線系（DS等）が
+    // 来るとF04DSを複線鉄橋F04D+直線Sと誤読するため（2026-12-25緊急修正）
+    toShortcut() { return this.doubleTrack ? 'F04D' : 'F04.'; }
     getRailType() { return this.railType; }
     getRailOptions() { return { doubleTrack: this.doubleTrack }; }
     toggleType() {}
@@ -7113,6 +7115,13 @@ const PIER_COLOR_FAR = '#e3a008';   // ゲート型: 奥柱（黄色系の陰影
 const PIER_EDGE_COLOR = 'rgba(146,96,0,0.75)';
 const PIER_SEGMENT_WEAK_COLOR = 'rgba(146,96,0,0.45)'; // ミニ橋脚同士の区切り（弱）
 const SLOPE_ATTACHMENT_HEIGHT = 0.25; // 坂曲線付属部の高さ（ミニ橋脚1個分）
+// 平面図の橋脚ジョイント表示（2026-12-25plalayout指示）。
+// 坂曲線付属部の平面形状に合わせ、脚部は中心±11・横8×縦10、
+// 横材は縦6とする。レール幅14（半幅7）の外側に脚部が見える。
+const PLAN_PIER_LEG_HALF_WIDTH = 4;
+const PLAN_PIER_LEG_HALF_DEPTH = 5;
+const PLAN_PIER_BEAM_HALF_DEPTH = 3;
+const PLAN_PIER_BEAM_EXTRA_HALF_WIDTH = 1;
 // 支持部の梁（上部材）はレールの直下にある構造であり、レールに
 // 覆われる中央部（レール幅14の範囲）が支えるレールの太線描画を
 // 覆ってはならない。ただし梁の面全体を大きく奥へ寄せると、同じ
@@ -8153,6 +8162,14 @@ function pierLegOverlapCandidates(piers) {
             // Uターン周囲6基は単線用であり、近接支持部と
             // 複線ペアにしない。
             if (a.noPierPairing || b.noPierPairing) continue;
+            // 柱同士が重なるには支持部中心同士が28単位未満で
+            // なければならない（柱中心±11＋重なり距離6未満）。
+            // 平面図でも毎回判定するため、遠いペアを先に除く。
+            const centerDx = a.x - b.x, centerDy = a.y - b.y;
+            const maxCenterDistance = PIER_HALF_SPAN * 2 +
+                PIER_LEG_OVERLAP_DISTANCE;
+            if (centerDx * centerDx + centerDy * centerDy >=
+                    maxCenterDistance * maxCenterDistance) continue;
             if (Math.abs(a.dirX * b.dirX + a.dirY * b.dirY) <=
                     PIER_LEG_OVERLAP_DIR_DOT) continue;
             [PIER_HALF_SPAN, -PIER_HALF_SPAN].forEach(ua => {
@@ -8339,12 +8356,19 @@ function assignPierPairings(supports, railList) {
         if (typeof getCenterlines !== 'function') return;
         getCenterlines(rail).forEach(pts => {
             for (let i = 0; i + 1 < pts.length; i++) {
-                railSegments.push({ a: pts[i], b: pts[i + 1] });
+                const a = pts[i], b = pts[i + 1];
+                railSegments.push({
+                    a, b,
+                    minX: Math.min(a.x, b.x), maxX: Math.max(a.x, b.x),
+                    minY: Math.min(a.y, b.y), maxY: Math.max(a.y, b.y)
+                });
             }
         });
     });
     const railExistsAt = (x, y, dirX, dirY, baseZ, topZ) =>
         railSegments.some(seg => {
+            if (x < seg.minX - 3 || x > seg.maxX + 3 ||
+                    y < seg.minY - 3 || y > seg.maxY + 3) return false;
             const dx = seg.b.x - seg.a.x, dy = seg.b.y - seg.a.y;
             const len2 = dx * dx + dy * dy;
             if (!(len2 > 1e-9)) return false;
@@ -8359,6 +8383,23 @@ function assignPierPairings(supports, railList) {
             const z = seg.a.z + (seg.b.z - seg.a.z) * t;
             return z >= baseZ - 1e-6 && z <= topZ + 1e-6;
         });
+    // 下区間でペアだった相手側を優先して調べるための側一覧を、
+    // セルごとに候補ペア全体を走査せず先に作る。
+    const preferredSidesBySupport = new Map();
+    candidatePairs.forEach(pair => {
+        [[pair.aIndex, pair.bIndex], [pair.bIndex, pair.aIndex]]
+            .forEach(([supportIndex, partnerIndex]) => {
+                const support = supports[supportIndex];
+                const partner = supports[partnerIndex];
+                const px = support.dirY, py = -support.dirX;
+                if (!preferredSidesBySupport.has(supportIndex)) {
+                    preferredSidesBySupport.set(supportIndex, []);
+                }
+                preferredSidesBySupport.get(supportIndex).push(Math.sign(
+                    (partner.x - support.x) * px +
+                    (partner.y - support.y) * py) || 1);
+            });
+    });
     cellsByInterval.forEach((intervalCells, intervalKey) => {
         const usedSupports = usedByInterval.get(intervalKey);
         intervalCells.forEach(cell => {
@@ -8369,21 +8410,8 @@ function assignPierPairings(supports, railList) {
             if (support.noPierPairing) return;
             // 横方向ベクトル（柱オフセットuの向き）
             const px = support.dirY, py = -support.dirX;
-            // 下区間でペアだった相手側を優先して調べる
-            const preferredSides = [];
-            candidatePairs.forEach(pair => {
-                if (pair.aIndex === cell.supportIndex) {
-                    const partner = supports[pair.bIndex];
-                    preferredSides.push(Math.sign(
-                        (partner.x - support.x) * px +
-                        (partner.y - support.y) * py) || 1);
-                } else if (pair.bIndex === cell.supportIndex) {
-                    const partner = supports[pair.aIndex];
-                    preferredSides.push(Math.sign(
-                        (partner.x - support.x) * px +
-                        (partner.y - support.y) * py) || 1);
-                }
-            });
+            const preferredSides =
+                preferredSidesBySupport.get(cell.supportIndex) || [];
             const sides = [...new Set([...preferredSides, 1, -1])];
             for (const side of sides) {
                 const bx = support.x + px * D_TRACK_WIDTH * side;
@@ -8562,6 +8590,142 @@ function countPierParts(railList = rails) {
     });
 
     return counts;
+}
+
+// 平面図で橋脚があるジョイントを分かるようにする黄色ブロックの
+// フットプリント（2026-12-25plalayout指示）。立体描画・集計と
+// 同じ buildSupportStacks と assignPierPairings を使うため、
+// 同一ジョイントの集約、同位置・同方向の統合、複線区間の内側柱
+// 省略、相手側レールがある区間の複線延長、駅両端の複線幅支持、
+// Uターン周囲6基、重ねた自動のりかえ駅直下の支持省略が、
+// 表示と集計でずれない。階層表示は collectPiers の既存規則どおり
+// hidden・skipDraw を除き、dim は半透明にする。集計は従来どおり
+// includeAllRails で全レールを数えるため、hidden の支持部は
+// 数には入るが平面図には出ない。
+// フットプリントは支持部の全高さ区間の和集合とする。下が複線・
+// 上が単線のように区間で単線／複線が変わる場合も、実際に存在する
+// 脚部と横材の範囲をすべて平面に残す。坂曲線付属部だけがあり
+// 橋脚パーツがないジョイント（上端z=0.25など）では黄色を出さず、
+// 従来の青い付属部表示だけにする。
+function planPierFootprints(railList = rails) {
+    const supports = buildSupportStacks(railList);
+    assignPierPairings(supports, railList);
+    const footprints = [];
+    supports.forEach(support => {
+        const pierParts = pierSupportParts(support).filter(part =>
+            part.kind !== 'attachment' && part.partType !== 'attachment');
+        if (pierParts.length === 0) return;
+        const legUs = new Set();
+        const beamSpans = [];
+        let alpha = 0;
+        let paired = false;
+        let wide = false;
+        pierParts.forEach(part => {
+            alpha = Math.max(alpha, part.alpha || 0);
+            supportLegRuns(support, part, part.baseZ, part.topZ)
+                .forEach(run => {
+                    const geometry = run.railAboveSide
+                        ? railAboveSupportGeometry(run.railAboveSide)
+                        : supportGeometryAt(support, run.topZ);
+                    if (run.omitUs.length > 0 || run.railAboveSide) {
+                        paired = true;
+                    }
+                    if (geometry.wide) wide = true;
+                    geometry.legUs
+                        .filter(u => geometry.wide ||
+                                     !run.omitUs.includes(u))
+                        .forEach(u => legUs.add(u));
+                    let spanU1 = geometry.beamCenterU -
+                        geometry.beamHalfWidth -
+                        PLAN_PIER_BEAM_EXTRA_HALF_WIDTH;
+                    let spanU2 = geometry.beamCenterU +
+                        geometry.beamHalfWidth +
+                        PLAN_PIER_BEAM_EXTRA_HALF_WIDTH;
+                    if (!geometry.wide) {
+                        // 複線区間では横材を省略柱の中心（複線の
+                        // 中点）で止め、相手側支持部の横材とつなげる。
+                        if (run.omitUs.includes(-PIER_HALF_SPAN)) {
+                            spanU1 = Math.max(spanU1, -PIER_HALF_SPAN);
+                        }
+                        if (run.omitUs.includes(PIER_HALF_SPAN)) {
+                            spanU2 = Math.min(spanU2, PIER_HALF_SPAN);
+                        }
+                    }
+                    if (spanU2 > spanU1) beamSpans.push([spanU1, spanU2]);
+                });
+        });
+        beamSpans.sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+        const mergedBeamSpans = [];
+        beamSpans.forEach(span => {
+            const last = mergedBeamSpans[mergedBeamSpans.length - 1];
+            if (last && span[0] <= last[1] + 1e-9) {
+                last[1] = Math.max(last[1], span[1]);
+            } else {
+                mergedBeamSpans.push([...span]);
+            }
+        });
+        footprints.push({
+            x: support.x, y: support.y,
+            dirX: support.dirX, dirY: support.dirY,
+            alpha,
+            topZ: Math.max(...pierParts.map(part => part.topZ)),
+            legUs: [...legUs].sort((a, b) => a - b),
+            beamSpans: mergedBeamSpans,
+            paired, wide,
+            station: !!(support.stationSides &&
+                        support.stationSides.length > 0),
+            uturnPeripheral: !!support.uturnPeripheral
+        });
+    });
+    // 重なる場合は薄いもの・低いものを先に描き、通常表示・高い
+    // 支持部の黄色を上に残す。
+    return footprints.sort((a, b) =>
+        (a.alpha - b.alpha) || (a.topZ - b.topZ));
+}
+
+// 平面図の黄色ブロックを描く。呼び出し側で坂曲線付属部・情景baseの
+// 後、レール本体の前に呼ぶため、駅台座などに隠れず、レール本体の
+// 下に入って脚部だけがレール幅の外に見える。立体図では呼ばない。
+function drawPlanPierFootprints(railList = rails) {
+    const footprints = planPierFootprints(railList);
+    footprints.forEach(footprint => {
+        const tx = footprint.dirX, ty = footprint.dirY;
+        const nx = ty, ny = -tx;
+        const pt = (u, v) => ({
+            x: footprint.x + nx * u + tx * v,
+            y: footprint.y + ny * u + ty * v
+        });
+        const polygon = (u1, u2, v1, v2) => {
+            const corners = [[u1, v1], [u2, v1], [u2, v2], [u1, v2]];
+            ctx.beginPath();
+            corners.forEach(([u, v], i) => {
+                const p = pt(u, v);
+                if (i === 0) ctx.moveTo(p.x, p.y);
+                else ctx.lineTo(p.x, p.y);
+            });
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+        };
+        ctx.save();
+        ctx.globalAlpha = footprint.alpha;
+        ctx.fillStyle = PIER_COLOR;
+        ctx.strokeStyle = PIER_EDGE_COLOR;
+        ctx.lineWidth = 1;
+        footprint.beamSpans.forEach(([u1, u2]) => {
+            polygon(u1, u2,
+                    -PLAN_PIER_BEAM_HALF_DEPTH,
+                    PLAN_PIER_BEAM_HALF_DEPTH);
+        });
+        footprint.legUs.forEach(u => {
+            polygon(u - PLAN_PIER_LEG_HALF_WIDTH,
+                    u + PLAN_PIER_LEG_HALF_WIDTH,
+                    -PLAN_PIER_LEG_HALF_DEPTH,
+                    PLAN_PIER_LEG_HALF_DEPTH);
+        });
+        ctx.restore();
+    });
+    return footprints;
 }
 
 // ---- 旧柱2本表現（現在は未使用。ゲート型は supportGateFaceItems） ----
@@ -9415,6 +9579,10 @@ function drawAll() {
 			if (hasScenery) rail.drawSceneryPlan('base');
 			ctx.restore();
 		});
+		// 橋脚ジョイント表示: 坂曲線付属部・情景baseの後、
+		// レール本体の前に黄色ブロックを描く（2026-12-25指示）。
+		// 支持判定は立体描画・集計と共有し、表示階規則に従う。
+		drawPlanPierFootprints(sortedRails);
 		// 情景overlay（駅の屋根・ストップバー等）は全レールの最後に
 		// まとめず、各レール本体の直後（z順の位置）で描く。下の駅の
 		// 屋根・ストップバーは上を横切るレール本体より先に描かれ、
@@ -13748,7 +13916,12 @@ const railShortcuts = {
     'F28': { type: 'stationJ28', options: {} },
     // 自動のりかえ駅は商品番号が確認できないためFA（A=Automatic）
     'FA': { type: 'stationAutoTransfer', options: {} },
-    // J-04鉄橋。F04DはF04より長いため最長一致で先に判定される
+    // J-04鉄橋。単線は終端付きF04.で符号化する（F04+DS等を
+    // F04D+Sと誤読しないため、2026-12-25緊急修正）。
+    // 旧文字列互換のため終端なしF04も単線鉄橋として読む。
+    // ただし旧方式で作られたF04DS（単線鉄橋+複線直線）は
+    // 文字列だけでは区別できず、複線鉄橋+直線として読まれる。
+    'F04.': { type: 'bridgeJ04Single', options: { doubleTrack: false } },
     'F04': { type: 'bridgeJ04Single', options: { doubleTrack: false } },
     'F04D': { type: 'bridgeJ04Double', options: { doubleTrack: true } },
 

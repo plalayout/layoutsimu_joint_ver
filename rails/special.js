@@ -1206,7 +1206,7 @@ class AutoTransferStationRail extends ComplexRail {
 }
 
 // ============================================================
-// IronBridgeJ04Rail — J-04 ニュー大鉄橋（保存記号 F04 / F04D）
+// IronBridgeJ04Rail — J-04 ニュー大鉄橋（保存記号 F04. / F04D）
 // ============================================================
 // レールと一体化して設置する情景部品（2026-12-23plalayout決定）。
 // 長さは直線レール2本分（160単位）。単線は中心線1本・端点2つ、
@@ -1612,7 +1612,9 @@ class IronBridgeJ04Rail extends ComplexRail {
         if (!skipScenery) this.drawSceneryPlan('overlay');
     }
 
-    toShortcut() { return this.doubleTrack ? 'F04D' : 'F04'; }
+    // 単線は終端付きF04.で出す。終端なしF04の次に複線系（DS等）が
+    // 来るとF04DSを複線鉄橋F04D+直線Sと誤読するため（2026-12-25緊急修正）
+    toShortcut() { return this.doubleTrack ? 'F04D' : 'F04.'; }
     getRailType() { return this.railType; }
     getRailOptions() { return { doubleTrack: this.doubleTrack }; }
     toggleType() {}

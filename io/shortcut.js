@@ -21,7 +21,12 @@ const railShortcuts = {
     'F28': { type: 'stationJ28', options: {} },
     // 自動のりかえ駅は商品番号が確認できないためFA（A=Automatic）
     'FA': { type: 'stationAutoTransfer', options: {} },
-    // J-04鉄橋。F04DはF04より長いため最長一致で先に判定される
+    // J-04鉄橋。単線は終端付きF04.で符号化する（F04+DS等を
+    // F04D+Sと誤読しないため、2026-12-25緊急修正）。
+    // 旧文字列互換のため終端なしF04も単線鉄橋として読む。
+    // ただし旧方式で作られたF04DS（単線鉄橋+複線直線）は
+    // 文字列だけでは区別できず、複線鉄橋+直線として読まれる。
+    'F04.': { type: 'bridgeJ04Single', options: { doubleTrack: false } },
     'F04': { type: 'bridgeJ04Single', options: { doubleTrack: false } },
     'F04D': { type: 'bridgeJ04Double', options: { doubleTrack: true } },
 
